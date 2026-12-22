@@ -13,19 +13,26 @@ env:
 jobs:
   check:
     strategy:
+      fail-fast: false
       matrix:
         # GitHub often has no free Mac with an ARM processor, and then the job fails
         # without ever starting. So the Mac is an Intel one, and ARM is checked on Linux.
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-26-intel]
+        # At the same time, because the Intel Mac takes many minutes for each.
+        part: [test, wreck, topple]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable && rustup component add rustfmt clippy
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --release
-      - run: cargo run --release -p sts-lab -- wreck --trials 500
-      - run: cargo run --release -p sts-lab -- topple --trials 500
+      - if: matrix.part == 'test'
+        run: cargo fmt --check
+      - if: matrix.part == 'test'
+        run: cargo clippy --all-targets -- -D warnings
+      - if: matrix.part == 'test'
+        run: cargo test --release
+      - if: matrix.part != 'test'
+        run: cargo run --release -p sts-lab -- ${{ matrix.part }} --trials 500
       # The cages end a process that makes a system call it may not make. The
       # kernel notes the number of the call.
       - if: failure() && runner.os == 'Linux'
