@@ -9,7 +9,7 @@ use crate::nest;
 use crate::proof::{NEEDED, seal};
 use crate::protocol;
 use crate::shooter::Shooter;
-use crate::state::{State, digest};
+use crate::state::{State, fingerprint};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::OwnedFd;
@@ -217,6 +217,8 @@ pub struct Crew {
     /// Which places need a new engine, why, and since when.
     gone: Vec<Option<(Cause, Instant)>>,
     lost: Option<Lost>,
+    /// The state of a new server, made before anybody could hurt this process.
+    fresh: Vec<u8>,
     /// Fingerprint of the state most engines last agreed on. With it, a single
     /// engine is enough to prove what the state is.
     agreed: u64,
@@ -261,7 +263,7 @@ impl Crew {
         let state = state.or_else(|| crew.find_agreed(&answers));
         let state = state.or_else(|| crew.ask_agreed(protocol::BEFORE));
         let state = state.ok_or_else(|| io::Error::other("nobody can prove the state"))?;
-        crew.agree(digest(&state));
+        crew.agree(fingerprint(&state).ok_or_else(|| io::Error::other("a damaged state"))?);
         crew.dismiss_unless(protocol::STATE, &answers, |theirs| *theirs == state);
         crew.refill(&state);
         Ok((crew, false))
@@ -281,6 +283,7 @@ impl Crew {
             agreed: 0,
             number: 0,
             replaced: Vec::new(),
+            fresh: State::new(&launcher.image).encode(),
             launcher,
             folder,
             owner,
@@ -290,12 +293,12 @@ impl Crew {
 
     /// A completely new server that remembers nothing.
     pub fn start_over(&mut self) -> io::Result<()> {
-        let state = State::new(&self.launcher.image).encode();
+        let state = self.fresh.clone();
+        self.agree(fingerprint(&state).ok_or_else(|| io::Error::other("a damaged state"))?);
         for i in 0..self.engines.len() {
-            let new = Engine::start(&self.launcher, &self.folder, i, &state, digest(&state))?;
+            let new = Engine::start(&self.launcher, &self.folder, i, &state, self.agreed)?;
             self.replace(i, new);
         }
-        self.agree(digest(&state));
         self.lost = None;
         Ok(())
     }
@@ -451,12 +454,13 @@ impl Crew {
         self.order_all(which, &[]);
         let agreed = self.agreed;
         self.collect(which, self.launcher.patience, |answers| {
-            answers.iter().flatten().flatten().any(|state| digest(state) == agreed)
+            answers.iter().flatten().flatten().any(|state| fingerprint(state) == Some(agreed))
         })
     }
 
     fn find_agreed(&self, answers: &[Answer]) -> Option<Vec<u8>> {
-        answers.iter().flatten().flatten().find(|state| digest(state) == self.agreed).cloned()
+        let agreed = Some(self.agreed);
+        answers.iter().flatten().flatten().find(|state| fingerprint(state) == agreed).cloned()
     }
 
     fn still_here(&self) -> Result<(), Lost> {
@@ -543,10 +547,11 @@ impl Crew {
         }
     }
 
-    fn end(&self, engine: Engine) {
-        // A supervisor that is not trusted could be ending healthy ones. The outside
-        // does it, once there is a next supervisor to take over.
+    fn end(&self, mut engine: Engine) {
         if !self.owner {
+            // If it does not leave, the outside ends it.
+            let name = engine.name.clone();
+            let _ = engine.send(protocol::LEAVE, 0, name.as_bytes());
             return;
         }
         if let Some(mut child) = engine.child {

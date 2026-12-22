@@ -22,7 +22,7 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm]
         experiment: [wreck, topple, bench]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable

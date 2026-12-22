@@ -6,7 +6,7 @@
 
 use crate::proof::{proof, seal};
 use crate::protocol::{self, Message};
-use crate::state::{State, digest};
+use crate::state::{State, fingerprint};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
@@ -51,7 +51,11 @@ fn run_with<M: Memory>(place: usize, pid_file: &Path) -> io::Result<()> {
     let (pass_on, jobs) = channel();
     let orders = pass_on.clone();
     let callers = Arc::new(AtomicU32::new(0));
+    let name = pid_file.file_stem().unwrap_or_default().to_owned();
     listen(line, &callers, ready.clone(), move |order, back| {
+        if order.kind == protocol::LEAVE && order.body == name.as_encoded_bytes() {
+            std::process::exit(0);
+        }
         !protocol::is_harmless(order.kind) || orders.send((order, back)).is_ok()
     });
     let hits = take_hits(gun, move |order, back| pass_on.send((order, back)).is_ok());
@@ -145,12 +149,12 @@ fn work<M: Memory>(place: usize, jobs: &Receiver<Job>, callers: &AtomicU32) {
         let body = match (order.kind, &mut worker) {
             // Only once, so that nobody can make it forget.
             (protocol::LOAD, None) => {
-                let Some(state) = State::decode(&order.body) else { continue };
-                let memory = M::from_image(&state.image);
-                let (now, before) = (order.body.clone(), order.body);
-                let print = digest(&now).to_le_bytes().to_vec();
-                worker = Some(Worker { place, memory, now, before });
-                print
+                if let Some(state) = State::decode(&order.body) {
+                    let memory = M::from_image(&state.image);
+                    let (now, before) = (order.body.clone(), order.body);
+                    worker = Some(Worker { place, memory, now, before });
+                }
+                worker.as_ref().map_or(Vec::new(), |w| w.fingerprint().to_vec())
             }
             (protocol::ASK, Some(w)) => w.answer(&order.body),
             (protocol::STATE, Some(w)) => w.now.clone(),
@@ -210,6 +214,11 @@ impl<M: Memory> Worker<M> {
 
     fn report(&self, status: u8, seal: u64, text: &[u8]) -> Vec<u8> {
         let proof = proof(self.place, seal, text).to_le_bytes();
-        [&[status], digest(&self.now).to_le_bytes().as_slice(), text, &proof].concat()
+        [&[status], self.fingerprint().as_slice(), text, &proof].concat()
+    }
+
+    /// Of the state now. If that was damaged in here, nobody will agree with this.
+    fn fingerprint(&self) -> [u8; 8] {
+        fingerprint(&self.now).unwrap_or(0).to_le_bytes()
     }
 }
