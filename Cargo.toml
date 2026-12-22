@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/sts-core", "crates/sts-lab", "crates/sts-live"]
+members = ["crates/sts-core", "crates/sts-gun", "crates/sts-lab", "crates/sts-crew", "crates/sts-live"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,7 +11,7 @@ repository = "https://github.com/KhaledSaeed18/shoot-this-server"
 publish = false
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 
 [profile.release]
 debug = 1

@@ -1,0 +1,20 @@
+[package]
+name = "sts-crew"
+description = "Engine processes that check each other, and the supervisor that rebuilds them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "sts-engine"
+path = "src/main.rs"
+
+[dependencies]
+sts-core = { path = "../sts-core" }
+sts-gun = { path = "../sts-gun" }
+
+[lints]
+workspace = true

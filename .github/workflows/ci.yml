@@ -22,3 +22,4 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --release
+      - run: cargo run --release -p sts-lab -- wreck --trials 500

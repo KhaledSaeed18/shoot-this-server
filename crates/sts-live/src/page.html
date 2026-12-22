@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Shoot this server</title>
-<meta name="description" content="Flip random bits in the memory of two live web servers. One of them repairs itself.">
+<meta name="description" content="Flip random bits in the memory of two live web servers, or wreck a whole engine. One of them repairs itself.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23224a86'/%3E%3Ccircle cx='8' cy='8' r='4' fill='%23f0422a'/%3E%3C/svg%3E">
 <style>
   :root {
@@ -33,15 +33,21 @@
 
   .lanes {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
     gap: clamp(1.25rem, 3vw, 2.75rem);
     margin-top: 1.9rem;
     align-items: start;
   }
   .lane h2 { font: 700 2.125rem/1 var(--narrow); }
-  .state { min-height: 3.2em; margin-top: .4rem; text-wrap: pretty; }
-  .sheet { background: var(--sheet); padding: 3.5%; margin-top: .75rem; }
+  .state { min-height: 4.6em; margin-top: .4rem; text-wrap: pretty; }
+  .engines { display: flex; gap: .75rem; margin-top: .75rem; }
+  .engine { flex: 1 1 0; min-width: 0; }
+  .engine h3 { font: 700 1.375rem/1.1 var(--narrow); }
+  .engine p { font-size: .9375rem; line-height: 1.35; min-height: 2.7em; text-wrap: pretty; }
+  .sheet { background: var(--sheet); padding: 3.5%; margin-top: .4rem; }
   .sheet canvas { display: block; width: 100%; touch-action: manipulation; }
+  .engine.rebuilt .sheet { animation: patch 2.2s ease-out; }
+  @keyframes patch { 0%, 35% { background: var(--patch); } }
   .lane[data-health="stopped"] .sheet { background: #d5dcdb; }
   .lane[data-health="stopped"] canvas { opacity: .45; }
 
@@ -49,7 +55,7 @@
   .reply p { font-size: .9375rem; }
   pre {
     margin-top: .5rem;
-    height: 15.5rem;
+    height: 17rem;
     overflow: hidden;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -98,9 +104,16 @@
   a { color: inherit; text-underline-offset: .15em; }
   code { font: .9em ui-monospace, "SF Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
 
+  @media (prefers-reduced-motion: reduce) {
+    .engine.rebuilt .sheet { animation: none; background: var(--patch); }
+  }
   @media (max-width: 46rem) {
     .lanes { grid-template-columns: minmax(0, 1fr); }
     .state { min-height: 0; }
+    .engines { gap: .4rem; }
+    .engine p { font-size: .8125rem; min-height: 4.05em; }
+    button { font-size: 1.5rem; padding-inline: .9rem; }
+    .trigger { gap: .5rem .6rem; }
     #tally { min-width: 0; width: 100%; text-align: center; }
   }
 </style>
@@ -108,21 +121,21 @@
 <main>
   <header>
     <h1>Shoot this server</h1>
-    <p class="lede">Two small web servers are running in the memory drawn below. Every shot flips
-      random bits in it. Only one of them can repair itself.</p>
+    <p class="lede">Two small web servers are running in the memory drawn below. Shoot to flip random
+      bits in it, or wreck a whole engine. Only one server can repair itself.</p>
   </header>
 
   <div class="lanes">
     <section class="lane" id="unprotected" aria-labelledby="t1">
       <h2 id="t1">No protection</h2>
       <p class="state" role="status">Connecting to the range.</p>
-      <div class="sheet"><canvas role="img" aria-label="Memory map of the unprotected server"></canvas></div>
+      <div class="engines"></div>
       <div class="reply"><p>What it answers right now</p><pre></pre></div>
     </section>
     <section class="lane" id="protected" aria-labelledby="t2">
       <h2 id="t2">Repairs itself</h2>
       <p class="state" role="status">Connecting to the range.</p>
-      <div class="sheet"><canvas role="img" aria-label="Memory map of the self-repairing server"></canvas></div>
+      <div class="engines"></div>
       <div class="reply"><p>What it answers right now</p><pre></pre></div>
     </section>
   </div>
@@ -132,12 +145,17 @@
 
   <div class="notes">
     <h2>Why is the protected one bigger?</h2>
-    <p>It keeps two copies of everything, and each copy has extra check bits that show when it is
-      damaged. That makes it 2.5 times the size, so each shot hits it 2.5 times on average.</p>
+    <p>It runs on three engines, and each engine is a separate program. Each keeps two copies of
+      everything, with extra check bits that show when a copy is damaged. That makes it 7.5 times
+      the size, so each shot hits it 7.5 times on average.</p>
+    <h2>What does wrecking an engine do?</h2>
+    <p>It flips 10,000 random bits in all the memory one engine is using, not only the part drawn
+      here. That almost always kills it. The unprotected server has one engine, so it goes down. In
+      the other, the two remaining engines agree on what is true, and a new engine continues from
+      there. A client never notices.</p>
     <h2>Is it unbreakable?</h2>
-    <p>No. Four hits on the same few bytes, before a repair pass comes round 20 milliseconds later,
-      can stop it. The program that runs both servers is also out of your reach: you can hit
-      everything the servers store, but not the engine underneath.</p>
+    <p>No. Losing two engines at the same moment stops it. The supervisor that compares the engines
+      is also out of your reach.</p>
     <h2>Can I ask it something myself?</h2>
     <p>Yes. Open <a href="protected/visits">the protected visit counter</a> or
       <a href="unprotected/visits">the unprotected one</a>. A damaged page is blocked before it
@@ -150,12 +168,12 @@
 <div class="trigger">
   <button id="one">Shoot</button>
   <button id="many" class="many">Shoot 25 times</button>
+  <button id="wreck" class="many">Wreck an engine</button>
   <span id="tally" role="status"></span>
 </div>
 
 <script>
 'use strict';
-const COLUMNS = 64;
 const MARGIN = 1;   // squares left free around the map, so edge hits are not cut off
 const REGIONS = {
   code:    ['Instructions', '#224a86'],
@@ -171,22 +189,29 @@ const still = matchMedia('(prefers-reduced-motion: reduce)');
 const number = new Intl.NumberFormat('en');
 const count = (n, one, many) => `${number.format(n)} ${n === 1 ? one : many}`;
 
-class Lane {
-  constructor(id) {
-    this.root = document.getElementById(id);
-    this.canvas = this.root.querySelector('canvas');
-    this.state = this.root.querySelector('.state');
-    this.pre = this.root.querySelector('pre');
-    this.repairs = id === 'protected';
-    this.marks = new Map();     // byte -> time it was hit or repaired
-    this.damaged = new Set();
-    this.ready = false;
-    new ResizeObserver(() => this.resize()).observe(this.canvas.parentElement);
-    for (const type of ['pointermove', 'pointerdown']) this.canvas.addEventListener(type, (e) => this.point(e));
-  }
+const REBUILT = {
+  'outvoted': 'It disagreed with the others.',
+  'gave up': 'It found damage it could not repair.',
+  'died': 'Its process died.',
+  'silent': 'It stopped answering.',
+};
 
-  start(side) {
-    this.bytes = side.bytes;
+// One engine's memory, drawn as squares.
+class Sheet {
+  constructor(lane, index, side) {
+    this.name = side.engines.length > 1 ? `Engine ${index + 1}` : 'Its only engine';
+    this.root = document.createElement('div');
+    this.root.className = 'engine';
+    this.root.innerHTML = '<h3></h3><p></p><div class="sheet"><canvas role="img"></canvas></div>';
+    this.root.querySelector('h3').textContent = this.name;
+    this.note = this.root.querySelector('p');
+    this.canvas = this.root.querySelector('canvas');
+    this.canvas.setAttribute('aria-label', `Memory map: ${this.name}`);
+    this.repairs = lane.repairs;
+    this.columns = lane.repairs ? 48 : 64;
+    this.marks = new Map();     // byte -> time it was hit or repaired
+    this.bytes = side.engines[index].bytes;
+    this.damaged = new Set(side.engines[index].damaged);
     this.kinds = side.layout.flatMap(([kind, n]) => Array(n).fill(kind));
     // Leave a gap wherever data turns into check bits or back.
     this.places = [];
@@ -198,33 +223,146 @@ class Lane {
         column = 0;
       }
       this.places.push([column, row]);
-      if (++column === COLUMNS) { column = 0; row++; }
+      if (++column === this.columns) { column = 0; row++; }
     });
     this.rows = row + (column ? 1 : 0);
-    this.marks.clear();
-    this.ready = true;
-    this.show(side);
-    this.resize();
+    this.watcher = new ResizeObserver(() => this.resize());
+    this.watcher.observe(this.canvas.parentElement);
+    for (const type of ['pointermove', 'pointerdown']) this.canvas.addEventListener(type, (e) => this.point(e));
   }
 
-  update(side) {
-    for (const [i, value] of side.changes) this.bytes[i] = value;
+  update(engine, fresh) {
+    for (const [i, value] of engine.changes) this.bytes[i] = value;
     const now = performance.now();
-    const damaged = new Set(side.damaged);
+    const damaged = new Set(engine.damaged);
     // A byte that was hit or damaged, and is fine now, has been repaired. Without
     // protection it was only overwritten by luck, so just the hit is shown.
-    if (side.replaced) this.marks.clear();
-    else for (const i of this.repairs ? [...side.hit, ...this.damaged] : side.hit) {
+    if (fresh || engine.replaced) this.marks.clear();
+    else for (const i of this.repairs ? [...engine.hit, ...this.damaged] : engine.hit) {
       if (!damaged.has(i)) this.marks.set(i, now);
     }
-    this.show(side);
+    this.damaged = damaged;
+    if (engine.replaced) {
+      const [why, took] = engine.replaced;
+      this.until = now + 5000;
+      this.note.textContent = `${REBUILT[why]} Rebuilt in ${took < 10 ? took : Math.round(took)} ms.`;
+      this.root.classList.remove('rebuilt');
+      this.root.offsetWidth;    // Restarts the animation.
+      this.root.classList.add('rebuilt');
+    }
     this.draw();
   }
 
+  status(health) {
+    if (this.until > performance.now()) return;
+    this.root.classList.remove('rebuilt');
+    const text = health === 'stopped' ? 'Stopped.' : 'Running.';
+    if (this.note.textContent !== text) this.note.textContent = text;
+  }
+
+  resize() {
+    const width = this.canvas.clientWidth;
+    this.cell = width / (this.columns + 2 * MARGIN);
+    const scale = Math.min(devicePixelRatio || 1, 3);
+    const height = (this.rows + 2 * MARGIN) * this.cell;
+    this.canvas.style.height = `${height}px`;
+    this.canvas.width = Math.round(width * scale);
+    this.canvas.height = Math.round(height * scale);
+    this.scale = scale;
+    this.draw();
+  }
+
+  draw() {
+    if (!this.cell) return;
+    const g = this.canvas.getContext('2d');
+    const { cell } = this;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    const inset = MARGIN * cell * this.scale;
+    g.setTransform(this.scale, 0, 0, this.scale, inset, inset);
+    for (let i = 0; i < this.bytes.length; i++) {
+      const [x, y] = this.places[i];
+      // More ones in the byte, more ink.
+      let ones = 0;
+      for (let b = this.bytes[i]; b; b &= b - 1) ones++;
+      g.globalAlpha = .16 + ones * .12;
+      g.fillStyle = REGIONS[this.kinds[i]][1];
+      g.fillRect(x * cell, y * cell, cell - .75, cell - .75);
+    }
+    g.globalAlpha = 1;
+    const now = performance.now(), life = 1400;
+    for (const [i, time] of this.marks) {
+      const age = (now - time) / life;
+      if (age >= (this.repairs ? 1 : .25)) { this.marks.delete(i); continue; }
+      const [x, y] = this.places[i];
+      const size = Math.max(cell * 2.1, 6), middle = cell / 2;
+      g.globalAlpha = still.matches ? 1 : Math.min(1, 2.5 * (1 - age));
+      if (!this.repairs || (age < .12 && !still.matches)) {
+        g.fillStyle = '#f0422a';
+        g.beginPath();
+        g.arc(x * cell + middle, y * cell + middle, Math.max(cell * 1.15, 3.5), 0, 7);
+        g.fill();
+      } else {
+        g.fillStyle = '#f4b81f';
+        g.fillRect(x * cell + middle - size / 2, y * cell + middle - size / 2, size, size);
+      }
+    }
+    g.globalAlpha = 1;
+    for (const i of this.damaged) {
+      const [x, y] = this.places[i];
+      g.fillStyle = '#f0422a';
+      g.beginPath();
+      g.arc(x * cell + cell / 2, y * cell + cell / 2, Math.max(cell * .95, 3), 0, 7);
+      g.fill();
+      g.fillStyle = '#14222e';
+      g.beginPath();
+      g.arc(x * cell + cell / 2, y * cell + cell / 2, Math.max(cell * .42, 1.3), 0, 7);
+      g.fill();
+    }
+    if (this.marks.size && !this.frame) {
+      this.frame = requestAnimationFrame(() => { this.frame = 0; this.draw(); });
+    }
+  }
+
+  point(e) {
+    const box = this.canvas.getBoundingClientRect();
+    const x = Math.floor((e.clientX - box.left) / this.cell) - MARGIN;
+    const y = (e.clientY - box.top) / this.cell - MARGIN;
+    const i = this.places.findIndex(([px, py]) => px === x && y >= py && y < py + 1);
+    if (i < 0) return;
+    const value = this.bytes[i];
+    const letter = value > 32 && value < 127 ? `, the character ${String.fromCharCode(value)}` : '';
+    const hurt = this.damaged.has(i) ? ' It is damaged.' : '';
+    document.getElementById('under').textContent =
+      `${this.name}, ${REGIONS[this.kinds[i]][0].toLowerCase()}: byte ${i} holds ${value}${letter}.${hurt}`;
+  }
+}
+
+class Lane {
+  constructor(id) {
+    this.root = document.getElementById(id);
+    this.state = this.root.querySelector('.state');
+    this.pre = this.root.querySelector('pre');
+    this.repairs = id === 'protected';
+    this.sheets = [];
+  }
+
+  start(side) {
+    for (const sheet of this.sheets) sheet.watcher.disconnect();
+    this.sheets = side.engines.map((_, i) => new Sheet(this, i, side));
+    this.root.querySelector('.engines').replaceChildren(...this.sheets.map((s) => s.root));
+    this.show(side);
+  }
+
+  update(side) {
+    side.engines.forEach((engine, i) => this.sheets[i].update(engine, side.fresh));
+    this.show(side);
+  }
+
   show(side) {
-    this.damaged = new Set(side.damaged);
     this.root.dataset.health = side.health;
     this.state.textContent = this.sentence(side);
+    for (const sheet of this.sheets) sheet.status(side.health);
     if (side.shown) this.shown = side.shown;
     this.reply(side.health);
   }
@@ -234,11 +372,16 @@ class Lane {
     if (s.health === 'stopped') return `Down. ${s.cause} A fresh copy takes over in a few seconds.${times}`;
     if (s.health === 'lying') return `Sending wrong pages, and it does not know.${times}`;
     if (this.repairs) {
-      const hits = s.hits ? ` It has taken ${count(s.hits, 'hit', 'hits')} and has no damage left.` : '';
-      return `Working.${hits}${times || (s.hits ? ' It has never broken.' : ' Nobody has hit it yet.')}`;
+      const did = [
+        s.hits && `taken ${count(s.hits, 'hit', 'hits')}`,
+        s.rebuilt && `rebuilt ${count(s.rebuilt, 'engine', 'engines')}`,
+      ].filter(Boolean).join(' and ');
+      if (!did) return `Working. Nobody has hurt it yet.${times}`;
+      return `Working. It has ${did}.${times || ' It has never broken.'}`;
     }
-    const harm = s.damaged.length
-      ? `Still working, with ${count(s.damaged.length, 'damaged byte', 'damaged bytes')} it does not know about.`
+    const damaged = this.sheets[0].damaged.size;
+    const harm = damaged
+      ? `Still working, with ${count(damaged, 'damaged byte', 'damaged bytes')} it does not know about.`
       : 'Working, and not damaged yet.';
     return harm + times;
   }
@@ -262,85 +405,6 @@ class Lane {
     }
     flush();
     this.pre.replaceChildren(...out);
-  }
-
-  resize() {
-    if (!this.ready) return;
-    const width = this.canvas.clientWidth;
-    this.cell = width / (COLUMNS + 2 * MARGIN);
-    const scale = Math.min(devicePixelRatio || 1, 3);
-    const height = (this.rows + 2 * MARGIN) * this.cell;
-    this.canvas.style.height = `${height}px`;
-    this.canvas.width = Math.round(width * scale);
-    this.canvas.height = Math.round(height * scale);
-    this.scale = scale;
-    this.draw();
-  }
-
-  draw() {
-    if (!this.ready || !this.cell) return;
-    const g = this.canvas.getContext('2d');
-    const { cell } = this;
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    g.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    const inset = MARGIN * cell * this.scale;
-    g.setTransform(this.scale, 0, 0, this.scale, inset, inset);
-    for (let i = 0; i < this.bytes.length; i++) {
-      const [x, y] = this.places[i];
-      // More ones in the byte, more ink.
-      let ones = 0;
-      for (let b = this.bytes[i]; b; b &= b - 1) ones++;
-      g.globalAlpha = .16 + ones * .12;
-      g.fillStyle = REGIONS[this.kinds[i]][1];
-      g.fillRect(x * cell, y * cell, cell - .75, cell - .75);
-    }
-    g.globalAlpha = 1;
-    const now = performance.now(), life = 1400;
-    for (const [i, time] of this.marks) {
-      const age = (now - time) / life;
-      if (age >= (this.repairs ? 1 : .25)) { this.marks.delete(i); continue; }
-      const [x, y] = this.places[i];
-      const size = cell * 2.1, middle = cell / 2;
-      g.globalAlpha = still.matches ? 1 : Math.min(1, 2.5 * (1 - age));
-      if (!this.repairs || (age < .12 && !still.matches)) {
-        g.fillStyle = '#f0422a';
-        g.beginPath();
-        g.arc(x * cell + middle, y * cell + middle, cell * 1.15, 0, 7);
-        g.fill();
-      } else {
-        g.fillStyle = '#f4b81f';
-        g.fillRect(x * cell + middle - size / 2, y * cell + middle - size / 2, size, size);
-      }
-    }
-    g.globalAlpha = 1;
-    for (const i of this.damaged) {
-      const [x, y] = this.places[i];
-      g.fillStyle = '#f0422a';
-      g.beginPath();
-      g.arc(x * cell + cell / 2, y * cell + cell / 2, cell * .95, 0, 7);
-      g.fill();
-      g.fillStyle = '#14222e';
-      g.beginPath();
-      g.arc(x * cell + cell / 2, y * cell + cell / 2, cell * .42, 0, 7);
-      g.fill();
-    }
-    if (this.marks.size && !this.frame) {
-      this.frame = requestAnimationFrame(() => { this.frame = 0; this.draw(); });
-    }
-  }
-
-  point(e) {
-    if (!this.ready) return;
-    const box = this.canvas.getBoundingClientRect();
-    const x = Math.floor((e.clientX - box.left) / this.cell) - MARGIN;
-    const y = (e.clientY - box.top) / this.cell - MARGIN;
-    const i = this.places.findIndex(([px, py]) => px === x && y >= py && y < py + 1);
-    if (i < 0) return;
-    const value = this.bytes[i];
-    const letter = value > 32 && value < 127 ? `, the character ${String.fromCharCode(value)}` : '';
-    const hurt = this.damaged.has(i) ? ' It is damaged.' : '';
-    document.getElementById('under').textContent =
-      `${REGIONS[this.kinds[i]][0]}: byte ${i} holds ${value}${letter}.${hurt}`;
   }
 }
 
@@ -374,23 +438,25 @@ function connect() {
   };
 }
 
-async function shoot(n) {
+async function send(order, tooFast) {
   try {
-    const response = await fetch(`shoot?n=${n}`, { method: 'POST' });
+    const response = await fetch(order, { method: 'POST' });
     if (response.status === 429) {
       notice = performance.now() + 1500;
-      tally.textContent = 'Reloading. Wait a second.';
+      tally.textContent = tooFast;
     }
   } catch {
-    tally.textContent = 'That shot did not reach the server.';
+    tally.textContent = 'That did not reach the server.';
   }
 }
-document.getElementById('one').onclick = () => shoot(1);
-document.getElementById('many').onclick = () => shoot(25);
+const RELOADING = 'Reloading. Wait a second.';
+document.getElementById('one').onclick = () => send('shoot?n=1', RELOADING);
+document.getElementById('many').onclick = () => send('shoot?n=25', RELOADING);
+document.getElementById('wreck').onclick = () => send('wreck', 'One engine at a time. Wait a second.');
 
 document.getElementById('key').append(...[
   ...Object.entries(REGIONS).filter(([k]) => k !== 'padding').map(([, [name, colour]]) => [name, colour]),
-  ['Damage', null], ['Just repaired', '#f4b81f'],
+  ['Damage', null], ['Just repaired or rebuilt', '#f4b81f'],
 ].map(([name, colour]) => {
   const li = document.createElement('li'), swatch = document.createElement('i');
   if (colour) swatch.style.background = colour; else swatch.className = 'hole';

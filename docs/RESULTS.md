@@ -1,11 +1,13 @@
 # Results
 
-Measured on an Apple M4. Every table except the last can be repeated exactly
-from its seed:
+Measured on an Apple M4. The first two experiments can be repeated exactly from
+their seed. The third destroys real processes, and where a process keeps things
+in memory is up to the operating system, so its counts differ a little each time.
 
 ```bash
 cargo run --release -p sts-lab -- campaign
 cargo run --release -p sts-lab -- siege
+cargo run --release -p sts-lab -- wreck
 cargo run --release -p sts-lab -- bench
 ```
 
@@ -117,7 +119,44 @@ Three things stand out:
 
 "Not run" rows are predictions only. They would take too long to fail.
 
-## 3. What does protection cost?
+## 3. What if a whole engine is destroyed?
+
+Three engine processes run the server and vote. One of them is hit once, at a
+random moment of a request, anywhere in its process memory. Then 20 requests
+follow, each compared with a server that was never hurt.
+
+| bits flipped | trials | engine still fine | outvoted | gave up | died | silent | wrong replies | server lost |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 2000 | 99.9% | 0 | 0 | 2 | 0 | 0 of 40000 | 0 |
+| 10 | 2000 | 98.3% | 0 | 1 | 33 | 0 | 0 of 40000 | 0 |
+| 100 | 2000 | 87.8% | 5 | 0 | 228 | 11 | 0 of 40000 | 0 |
+| 1000 | 2000 | 28.5% | 22 | 6 | 1332 | 70 | 0 of 40000 | 0 |
+| 10000 | 2000 | 0.0% | 10 | 1 | 1881 | 108 | 0 of 40000 | 0 |
+
+One flip in a process rarely matters: most of what a process has written is never
+read again. That is why the arena, where half of all flips are fatal, is the
+harder test per bit, and why a wreck uses 10,000.
+
+Rebuilding an engine took 1.4 ms typically and at most 2.6 ms in 99 of 100 cases.
+
+The next table copies the live range: 10,000 flips in one engine every 50
+requests, damage left to hide until that engine's turn to be renewed.
+
+| server | wrecks | requests | wrong replies | server lost | lost per wreck, 95% |
+|---|---|---|---|---|---|
+| one engine, no protection | 500 | 25000 | 31 | 500 | 99.24% to 100.00% |
+| one engine, repairs itself | 500 | 25000 | 9 | 499 | 98.88% to 99.96% |
+| three engines | 10000 | 500000 | 0 | 0 | 0.00% to 0.04% |
+
+The middle row is why voting is needed. Self-repairing memory does not help when
+the process that does the repairing is destroyed, and 9 wrong pages went out
+before it fell.
+
+Of the 10,000 wrecked engines, the supervisor noticed 9,957: 9,010 died, 468 went
+silent, 457 were outvoted and 22 gave up. The rest were renewed before their
+damage showed.
+
+## 4. What does protection cost?
 
 These numbers are speed measurements, so they vary. They are ranges over five
 runs on a laptop that was busy with other programs.
@@ -134,10 +173,23 @@ The check bits first covered 64 data bits, as in memory hardware, and that made
 access checked data nobody had asked for. Matching the two sizes cost 0.25x more
 memory and removed roughly a third of the running time.
 
+Voting between processes costs far more than checking memory, because every
+request has to travel to the engines and back:
+
+| mirrored memory, run by | requests/s | time per request |
+|---|---|---|
+| this process | 384,000 | 3 µs |
+| one engine process | 74,000 | 14 µs |
+| three that must agree | 57,000 | 18 µs |
+
+Most of that is the trip to another process. Asking three instead of one adds
+only about 4 µs, because they work at the same time.
+
 ## What these results do not show
 
-- The interpreter is trusted and was never hit. See
+- The supervisor and the machine code are trusted and were never hit. See
   [what is protected](PROTECTION.md).
+- Only one engine was wrecked at a time. Two at once lose the server.
 - Hits are independent single-bit flips. Real radiation can flip neighbouring
   bits together, which was not tested.
 - The twenty test requests are simple, and were chosen by the author.

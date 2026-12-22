@@ -1,0 +1,16 @@
+[package]
+name = "sts-gun"
+description = "Flips random bits anywhere in the memory of the process that calls it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+sts-core = { path = "../sts-core" }
+
+# The only crate that may use unsafe code: corrupting a process is its job.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

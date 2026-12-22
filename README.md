@@ -1,13 +1,15 @@
 # Shoot this server
 
-A web server that keeps answering while you flip random bits in its memory.
+A web server that keeps answering while you flip random bits in its memory, or
+destroy one of the three processes that run it.
 
 The whole server lives in one small block of memory called the arena: its
 machine code, registers, stack, page text and counters. Every bit of it can be
-hit while it runs. An identical twin without protection takes the same fire, so
-you can see what the protection is worth.
+hit while it runs. Three separate engine processes each run their own copy,
+compare every answer, and rebuild whichever one breaks. The same server without
+protection takes the same fire, so you can see what the protection is worth.
 
-![Two memory maps after 14 shots. The unprotected server is down and full of holes. The protected one has taken 32 hits, shows yellow patches where it repaired itself, and still works.](docs/range.jpg)
+![Memory maps after 25 shots and one wrecked engine. The unprotected server is down and full of holes. The protected one has taken 189 hits, shows yellow patches where it repaired itself, has just rebuilt its third engine in 3 ms, and still works.](docs/range.jpg)
 
 ## Open the range
 
@@ -37,10 +39,25 @@ The surprise is how they fail. When three copies finally lose, they usually
 **lie**: the damaged value wins the vote and a wrong page goes out. The memories
 with check bits noticed the damage and stopped, in every run.
 
+## What happens when you wreck an engine
+
+Wrecking flips 10,000 random bits in everything one engine process is using: its
+stacks, its heap, its libraries' data. Here one engine was wrecked every 50
+requests:
+
+| Server | Engines wrecked | Wrong replies | Server lost |
+|---|---|---|---|
+| One engine, no protection | 500 | 31 | 500 times |
+| One engine with self-repairing memory | 500 | 9 | 499 times |
+| **Three engines that check each other** | 10,000 | **0 in 500,000** | **never** |
+
+A new engine takes over in about 1.4 ms, continuing from the state the other two
+agree on.
+
 ## What comes next
 
 1. **Done:** everything the program stores can be hit, and it repairs itself.
-2. Three interpreters that check each other and rebuild one that breaks.
+2. **Done:** three engines that check each other and rebuild one that breaks.
 3. The interpreter's own machine code can be hit.
 4. Everything can be hit except the operating system and an outside restart timer.
 
@@ -52,6 +69,8 @@ Steps 3 and 4 are research, and some hits will always win.
 |---|---|
 | [`site/site.asm`](site/site.asm) | The server that gets shot, in its own small assembly language |
 | [`crates/sts-core`](crates/sts-core) | The arena, the virtual machine, the assembler and the trusted host |
+| [`crates/sts-crew`](crates/sts-crew) | The engine processes, and the supervisor that compares and rebuilds them |
+| [`crates/sts-gun`](crates/sts-gun) | Finds and flips bits anywhere in its own process. All unsafe code is here, apart from the one call to it |
 | [`crates/sts-lab`](crates/sts-lab) | Experiments that fire at the server and count what happens |
 | [`crates/sts-live`](crates/sts-live) | The live page, the trigger and the trusted front door |
 
@@ -59,15 +78,18 @@ Steps 3 and 4 are research, and some hits will always win.
 
 ```bash
 cargo run --release -p sts-lab -- campaign
+cargo run --release -p sts-lab -- wreck
 cargo test --release
 ```
 
 ## What this does not claim
 
-The interpreter that runs the program is trusted: it cannot be hit yet, and it
-is not protected. [The full list of what is trusted](docs/PROTECTION.md).
+The supervisor that compares the engines is trusted: it cannot be hit, and it is
+not protected. Neither is the engines' machine code. Losing two engines at the
+same moment loses the server.
+[The full list of what is trusted](docs/PROTECTION.md).
 
-Self-repairing programs are not a new idea either. In
+Neither self-repairing programs nor voting computers are a new idea. In
 [a 2006 study](https://pg.ucsd.edu/publications/inference-for-data-structure-repair_ISSTA-2006.pdf),
 a running game often repaired itself while a hired team corrupted its memory.
 

@@ -7,10 +7,26 @@ name = "sts-core"
 version = "0.1.0"
 
 [[package]]
+name = "sts-crew"
+version = "0.1.0"
+dependencies = [
+ "sts-core",
+ "sts-gun",
+]
+
+[[package]]
+name = "sts-gun"
+version = "0.1.0"
+dependencies = [
+ "sts-core",
+]
+
+[[package]]
 name = "sts-lab"
 version = "0.1.0"
 dependencies = [
  "sts-core",
+ "sts-crew",
 ]
 
 [[package]]
@@ -18,4 +34,5 @@ name = "sts-live"
 version = "0.1.0"
 dependencies = [
  "sts-core",
+ "sts-crew",
 ]

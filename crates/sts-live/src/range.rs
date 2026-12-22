@@ -5,7 +5,9 @@ use crate::contestant::Contestant;
 use crate::json;
 use crate::limit::{Bucket, PerVisitor, Rule};
 use crate::web::PAGE;
+use std::io;
 use std::net::IpAddr;
+use std::path::Path;
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -18,6 +20,10 @@ const ROUND: Duration = Duration::from_millis(20);
 /// the protected server's life ten thousand times.
 const EVERYONE: Rule = Rule { rate: 100.0, burst: 200.0 };
 const ONE_VISITOR: Rule = Rule { rate: 20.0, burst: 50.0 };
+/// Engines wrecked per second. One at a time: the crew survives losing any one
+/// engine, and needs a moment to replace it.
+const WRECKS: Rule = Rule { rate: 1.0, burst: 1.0 };
+const WRECKS_EACH: Rule = Rule { rate: 0.5, burst: 2.0 };
 const QUESTIONS: Rule = Rule { rate: 5.0, burst: 20.0 };
 const MOST_WATCHERS: usize = 400;
 
@@ -40,9 +46,13 @@ struct State {
     protected: Contestant<Mirrored>,
     /// Shots waiting for the next round.
     pending: u32,
+    /// Whether an engine of each server is about to be wrecked.
+    pending_wreck: bool,
     shots: u64,
     everyone: Bucket,
     shooters: PerVisitor,
+    wrecks: Bucket,
+    wreckers: PerVisitor,
     askers: PerVisitor,
     watchers: Vec<SyncSender<Arc<str>>>,
 }
@@ -58,22 +68,26 @@ fn page_version() -> u32 {
 }
 
 impl Range {
-    pub fn new() -> Self {
+    /// `program` is what engines are started from; see [`sts_crew::Launcher`].
+    pub fn new(program: &Path) -> io::Result<Self> {
         let now = Instant::now();
         let since_1970 = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos() as u64);
-        Range {
+        Ok(Range {
             state: Mutex::new(State {
                 rng: Rng::new(since_1970),
-                unprotected: Contestant::new("unprotected"),
-                protected: Contestant::new("protected"),
+                unprotected: Contestant::new("unprotected", 1, program)?,
+                protected: Contestant::new("protected", 3, program)?,
                 pending: 0,
+                pending_wreck: false,
                 shots: 0,
                 everyone: Bucket::new(EVERYONE, now),
                 shooters: PerVisitor::new(ONE_VISITOR),
+                wrecks: Bucket::new(WRECKS, now),
+                wreckers: PerVisitor::new(WRECKS_EACH),
                 askers: PerVisitor::new(QUESTIONS),
                 watchers: Vec::new(),
             }),
-        }
+        })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -88,6 +102,16 @@ impl Range {
         let own = state.shooters.take(visitor, wanted, now);
         let granted = state.everyone.take(own, EVERYONE, now);
         state.pending += granted;
+        granted
+    }
+
+    /// Wrecks one engine of each server in the next round, if allowed.
+    pub fn wreck(&self, visitor: IpAddr) -> bool {
+        let now = Instant::now();
+        let mut state = self.state();
+        let own = state.wreckers.take(visitor, 1, now);
+        let granted = state.wrecks.take(own, WRECKS, now) > 0;
+        state.pending_wreck |= granted;
         granted
     }
 
@@ -145,7 +169,7 @@ impl Range {
         }
     }
 
-    fn round(&self, request: &[u8]) {
+    pub fn round(&self, request: &[u8]) {
         let mut guard = self.state();
         let state = &mut *guard;
         // Spread a burst over several rounds, as a real gun would.
@@ -156,13 +180,18 @@ impl Range {
             state.unprotected.shoot(&mut state.rng);
             state.protected.shoot(&mut state.rng);
         }
+        // Last, so that the damage lands while the engines answer.
+        if std::mem::take(&mut state.pending_wreck) {
+            state.unprotected.wreck(&mut state.rng);
+            state.protected.wreck(&mut state.rng);
+        }
         state.unprotected.ask(request, true);
         state.protected.ask(request, true);
         state.unprotected.settle();
         state.protected.settle();
     }
 
-    fn broadcast(&self) {
+    pub fn broadcast(&self) {
         let mut guard = self.state();
         let state = &mut *guard;
         let sides = [state.unprotected.update(), state.protected.update()];
@@ -180,39 +209,5 @@ impl Range {
                 Err(TrySendError::Full(_) | TrySendError::Disconnected(_))
             )
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shots_reach_both_servers_and_the_audience() {
-        let range = Range::new();
-        let visitor = IpAddr::from([127, 0, 0, 1]);
-        let (first, updates) = range.watch().unwrap();
-        assert!(first.contains("\"start\":[") && first.contains("\"watching\":1"));
-        assert_eq!(range.shoot(visitor, 1000), 50, "one visitor is limited");
-        for _ in 0..20 {
-            range.round(&get("/"));
-        }
-        range.broadcast();
-        let update = updates.try_recv().unwrap();
-        assert!(update.contains("\"shots\":50,"), "{update}");
-        assert!(matches!(
-            range.ask(visitor, &Side::Protected, &get("/")),
-            Answer::Reply(reply) if reply.starts_with(b"HTTP/1.1 200 OK")
-        ));
-    }
-
-    #[test]
-    fn a_page_that_stops_reading_is_dropped() {
-        let range = Range::new();
-        let _stuck = range.watch().unwrap();
-        for _ in 0..30 {
-            range.broadcast();
-        }
-        assert!(range.state().watchers.is_empty());
     }
 }

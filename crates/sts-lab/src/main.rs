@@ -6,6 +6,7 @@ mod campaign;
 mod siege;
 mod stats;
 mod traffic;
+mod wreck;
 
 use std::process::ExitCode;
 
@@ -14,6 +15,7 @@ sts-lab <experiment> [--seed N] [--trials N]
 
   campaign   one flip per run at a random moment, sorted by what it did
   siege      steady fire with regular repairs, until something breaks
+  wreck      real engine processes destroyed in the middle of their work
   bench      what the protection costs in speed
 ";
 
@@ -29,6 +31,7 @@ fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("campaign") => campaign::report(seed, option(args, "--trials", 10_000)?),
         Some("siege") => siege::report(seed, option(args, "--trials", 200)?),
+        Some("wreck") => wreck::report(seed, option(args, "--trials", 10_000)?),
         Some("bench") => bench::report(),
         _ => return Err(HELP.into()),
     }
@@ -36,6 +39,8 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    // The `wreck` experiment starts this same program again as an engine.
+    sts_crew::run_if_asked();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,

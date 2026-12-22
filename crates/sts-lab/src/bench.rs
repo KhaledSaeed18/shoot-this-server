@@ -5,7 +5,8 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 use sts_core::host::Exchange;
 use sts_core::site::SITE;
-use sts_core::{Memory, Mirrored, Plain, Secded, Voted};
+use sts_core::{Memory, Mirrored, Plain, Secded, Voted, serve};
+use sts_crew::{Crew, Launcher};
 
 const ROUNDS: usize = 12;
 
@@ -67,6 +68,44 @@ fn row<M: Memory>(speed: Speed, plain: Speed) {
     }
 }
 
+/// Requests per second, one after another, inside this process and through
+/// separate engine processes.
+fn processes(requests: &[Vec<u8>]) {
+    let mut alone = Mirrored::from_image(&SITE.image);
+    let program = std::env::current_exe().expect("this program has a path");
+    let mut crews = [1, 3].map(|engines| {
+        let (memory, image) = (Mirrored::NAME, SITE.image.clone());
+        let patience = Duration::from_secs(5);
+        let launcher = Launcher { program: program.clone(), memory, image, engines, patience };
+        Crew::new(launcher).expect("engines start")
+    });
+    let mut best = [0.0f64; 3];
+    for _ in 0..ROUNDS {
+        best[0] = best[0].max(rate(|| {
+            for request in requests {
+                black_box(serve(&mut alone, request));
+                alone.scrub().expect("undamaged");
+            }
+            requests.len() as u64
+        }));
+        for (crew, best) in crews.iter_mut().zip(&mut best[1..]) {
+            *best = best.max(rate(|| {
+                for request in requests {
+                    crew.ask(request).expect("nobody shoots here");
+                }
+                requests.len() as u64
+            }));
+        }
+    }
+    println!("\n| mirrored memory, run by | requests/s | time per request |");
+    println!("|---|---|---|");
+    for (name, rate) in
+        ["this process", "one engine process", "three that must agree"].iter().zip(best)
+    {
+        println!("| {name} | {rate:.0} | {:.0} µs |", 1e6 / rate);
+    }
+}
+
 pub fn report() {
     let requests = requests();
     let mut speeds = [Speed::default(); 4];
@@ -86,4 +125,5 @@ pub fn report() {
     row::<Secded>(speeds[1], speeds[0]);
     row::<Voted>(speeds[2], speeds[0]);
     row::<Mirrored>(speeds[3], speeds[0]);
+    processes(&requests);
 }

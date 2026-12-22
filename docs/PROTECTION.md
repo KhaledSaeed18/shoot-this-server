@@ -3,7 +3,11 @@
 A claim about surviving damage is only as good as its list of exceptions. This
 is the list.
 
-## Can be hit
+There are two kinds of fire. A **shot** flips a few bits of the arena, the memory
+drawn on the page. A **wreck** flips thousands of bits anywhere in the process
+that runs it.
+
+## Can be shot
 
 Everything the program inside the machine uses, in one block of 1,528 bytes:
 
@@ -23,20 +27,52 @@ The interpreter keeps nothing between two instructions. It is a function without
 a state of its own, [`step`](../crates/sts-core/src/vm.rs), so there is no hidden
 place where the program is safe.
 
+## Can be wrecked
+
+An engine is a whole process: the interpreter, the arena, and everything the
+language and the system need to run them. A wreck picks random bits from every
+page that process has written, about 800 KB on macOS:
+
+- the stacks of both its threads, with every working value and return address
+- the heap, including the allocator's own records and the arena
+- the writable data of the program and of every system library it uses
+
+Only written pages count. Processes reserve large empty areas, and shots into
+those would do nothing except make the survivor look tough.
+
+## How an engine is replaced
+
+Every request goes to three engines. Each answers with its reply and a
+fingerprint of its whole state. The supervisor passes on what at least two agree
+on, then removes any engine that disagreed, gave up, died, or went silent. A new
+process starts from the state the others agree on.
+
+Damage can also hide, in a place no request has needed yet. So a healthy engine
+is replaced every second too, each in its turn, and hidden damage goes with it.
+
+Each engine keeps the `mirrored` memory. Plain memory would be smaller, but then
+one shot could damage two engines at once, and two is too many.
+
 ## Cannot be hit yet
 
 | Trusted part | Why it matters |
 |---|---|
-| The interpreter's machine code | A flip there could do anything |
-| The interpreter's working values during one instruction | Hits land between instructions, never inside one |
-| The addresses and lengths of the memory blocks, and the repair counter | A wrong address would lose the whole arena |
-| The table used to compute check bits (1 KiB) | A flip would cause false repairs |
-| The host that passes requests in and collects replies | It holds the reply after the program sends it |
+| The engines' machine code and constants | They sit in read-only pages, and a wreck only reaches writable ones |
+| The supervisor: about 300 lines that compare and replace engines | It decides which answer is right |
+| Process start, and the line each engine talks over | A new engine must load the right state; it is checked by fingerprint |
 | The operating system and the hardware | Out of reach for a normal program |
 
-So the honest claim today is: **every byte of this program's memory can be hit,
-and it repairs itself; the interpreter is trusted and cannot be hit.** It is not
-"the server process survives random flips".
+Two more limits:
+
+- **Two engines at the same moment is too many.** The server is then lost, says
+  so, and starts again with an empty memory.
+- **All engines run the same program.** A bug in it would hit all three alike, and
+  they would agree on the wrong answer. This protects against damage, not bugs.
+
+So the honest claim today is: **any one of the three processes running this
+server can be destroyed at any moment, and every bit of its arena can be hit; it
+repairs both. The supervisor and the machine code are trusted and cannot be
+hit.**
 
 ## The live range
 
@@ -51,6 +87,11 @@ door that passes on a server's reply. The rules it follows:
 - **Visitors cannot put text on other people's screens.** Only the range's own
   requests are shown on the page.
 - **Fire is limited**, per visitor and in total. The limit matters: twice the fire
-  shortens the protected server's life about sixteen times.
-- **One shot covers the same area on both servers**, so the protected one, which
-  is 2.5 times bigger, takes 2.5 hits on average.
+  shortens the life of a protected arena about sixteen times. Only one engine can
+  be wrecked per second.
+- **Both servers get the same treatment.** One shot covers the same area on each,
+  so the protected one, which is 7.5 times bigger, takes 7.5 hits on average. A
+  wreck ruins one engine of each server; the unprotected one has only one.
+
+An engine that runs with ruined memory could in theory do anything its user
+account may do. Run a public range in a container that holds nothing else.

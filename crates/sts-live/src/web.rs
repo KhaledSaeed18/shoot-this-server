@@ -94,6 +94,14 @@ fn handle(mut stream: TcpStream, range: &Range, behind_proxy: bool) -> io::Resul
             let status = if fired == 0 { "429 Too Many Requests" } else { "200 OK" };
             respond(&mut stream, status, "text/plain", &format!("{fired}\n"))
         }
+        ("POST", "/wreck") => {
+            let (status, text) = if range.wreck(visitor) {
+                ("200 OK", "1\n")
+            } else {
+                ("429 Too Many Requests", "One engine a second, please.\n")
+            };
+            respond(&mut stream, status, "text/plain", text)
+        }
         ("GET", _) => {
             let (side, rest) = if let Some(rest) = request.path.strip_prefix("/unprotected/") {
                 (Side::Unprotected, rest)
