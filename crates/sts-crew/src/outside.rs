@@ -4,15 +4,16 @@
 
 use crate::nest;
 use crate::proof::{check, seal};
-use crate::serve::{DONE, ENGINES, NEW, READY, SUPERVISOR};
+use crate::serve::{DONE, ENGINES, LOST, NEW, READY, SUPERVISOR};
 use crate::shooter::{self, Shooter};
 use crate::supervisor::{Cause, Replaced};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -22,12 +23,15 @@ use std::time::{Duration, Instant};
 const PATIENCE: Duration = Duration::from_secs(1);
 /// The very first start may have to wait for a busy computer.
 const STARTING: Duration = Duration::from_secs(20);
-/// After this many supervisors in a row without one good answer, and this much time,
-/// the engines are beyond help. Ending them loses the memory for good, so there is no
-/// hurry.
+/// After this many supervisors that could do nothing with the engines, and this much
+/// time, without one good answer, the engines are beyond help. Ending them loses the
+/// memory for good, so there is no hurry.
 const TRIES: u32 = 4;
-const GIVE_UP: Duration = Duration::from_secs(1);
-/// Enough for the engines to be given up, and a new server to start.
+const GIVE_UP: Duration = Duration::from_secs(2);
+/// If supervisors fail in any other way, the engines are probably fine. After this
+/// long without one good answer they are given up as well, for want of a better idea.
+const GIVE_UP_ANYWAY: Duration = Duration::from_secs(60);
+/// How long to insist on an answer.
 const ENOUGH: Duration = Duration::from_secs(10);
 /// Before the next try, so that a hopeless case does not use the whole computer.
 const PAUSE: Duration = Duration::from_millis(20);
@@ -71,7 +75,23 @@ struct Now {
     useful: bool,
     /// Whether this one said that it is about to serve.
     ready: bool,
+    /// Whether this one said that it can do nothing with the engines.
+    lost: bool,
+    /// Whether this one was told to end.
+    ended: bool,
     stop: bool,
+}
+
+impl Now {
+    /// Ends the supervisor, and with it any child that it was just making. Such a child
+    /// is a copy of a process that may be ruined, and holds everything it held.
+    fn end(&mut self) {
+        if let Some(supervisor) = &self.supervisor {
+            // Its number is still its own, because nobody has waited for it yet.
+            sts_gun::end_group(supervisor.id());
+            self.ended = true;
+        }
+    }
 }
 
 impl Server {
@@ -156,7 +176,11 @@ impl Server {
         let sent = [line, sent.as_bytes()].concat();
         let until = Instant::now() + ENOUGH;
         while Instant::now() < until {
-            let asked = lock(&self.now).count;
+            let asked = {
+                let now = lock(&self.now);
+                // If this one was told to end, the next one gets the question.
+                now.count + u64::from(now.ended)
+            };
             let answer = call(self.address, &sent).ok().and_then(|answer| check(seal, &answer));
             let mut now = lock(&self.now);
             if let Some(answer) = answer {
@@ -165,10 +189,8 @@ impl Server {
                 return Ok(answer);
             }
             // Unless it was replaced in the meantime.
-            if now.count == asked
-                && let Some(supervisor) = &mut now.supervisor
-            {
-                let _ = supervisor.kill();
+            if now.count == asked {
+                now.end();
             }
         }
         Err(Gone)
@@ -185,9 +207,7 @@ impl Drop for Server {
         {
             let mut now = lock(&self.now);
             now.stop = true;
-            if let Some(supervisor) = &mut now.supervisor {
-                let _ = supervisor.kill();
-            }
+            now.end();
         }
         if let Some(keeper) = self.keeper.take() {
             let _ = keeper.join();
@@ -214,7 +234,7 @@ struct Keeper {
 
 impl Keeper {
     fn run(self) {
-        let (mut useless, mut since) = (0, Instant::now());
+        let (mut lost, mut failing) = (0, None);
         let mut broken = None;
         loop {
             let told = {
@@ -222,79 +242,104 @@ impl Keeper {
                 if now.stop {
                     return;
                 }
-                now.count += 1;
-                now.useful = false;
-                now.ready = false;
-                now.supervisor = self.launch().ok();
-                now.supervisor.as_mut().and_then(|s| s.stderr.take())
+                let (supervisor, told) = self.launch().unzip();
+                *now = Now { supervisor, count: now.count + 1, ..Now::default() };
+                told
             };
-            let planned = self.listen(told, &mut broken);
-            let useful = {
+            let planned = told.is_some_and(|told| self.listen(told, &mut broken));
+            let (useful, said_lost) = {
                 let mut now = lock(&self.now);
+                now.end();
                 if let Some(mut supervisor) = now.supervisor.take() {
-                    // It is gone or cannot be heard any more.
-                    let _ = supervisor.kill();
                     let _ = supervisor.wait();
                 }
-                now.useful
+                (now.useful, now.lost)
             };
             if !planned {
                 broken.get_or_insert_with(Instant::now);
             }
             if useful || planned {
-                (useless, since) = (0, Instant::now());
+                (lost, failing) = (0, None);
             } else {
-                useless += 1;
+                lost += u32::from(said_lost);
+                failing.get_or_insert_with(Instant::now);
                 std::thread::sleep(PAUSE);
+            }
+            let failing_for = failing.map_or(Duration::ZERO, |since| since.elapsed());
+            let hopeless = (lost >= TRIES && failing_for > GIVE_UP) || failing_for > GIVE_UP_ANYWAY;
+            if hopeless {
+                (lost, failing) = (0, None);
             }
             // The supervisor must not end processes itself, so its leftovers are
             // cleared away here.
-            let hopeless = useless >= TRIES && since.elapsed() > GIVE_UP;
             nest::sweep(&self.folder, hopeless);
-            if hopeless {
-                (useless, since) = (0, Instant::now());
-            }
         }
     }
 
-    fn launch(&self) -> io::Result<Child> {
+    /// The new supervisor, and the line on which it tells what happens.
+    fn launch(&self) -> Option<(Child, UnixStream)> {
         clean(&self.port);
         clean(&self.gun_line);
         let _alone = nest::one_at_a_time();
-        Command::new(&self.program)
+        let (told, tell) = UnixStream::pair().ok()?;
+        told.set_read_timeout(Some(PAUSE)).ok()?;
+        let supervisor = Command::new(&self.program)
             .args([SUPERVISOR, &self.memory])
             .arg(&self.folder)
             .env_clear()
             // Kept open here too, so callers wait in line while there is no
             // supervisor, instead of being refused.
-            .stdin(Stdio::from(OwnedFd::from(self.port.try_clone()?)))
-            .stdout(Stdio::from(OwnedFd::from(self.gun_line.try_clone()?)))
-            .stderr(Stdio::piped())
-            .spawn()
+            .stdin(Stdio::from(OwnedFd::from(self.port.try_clone().ok()?)))
+            .stdout(Stdio::from(OwnedFd::from(self.gun_line.try_clone().ok()?)))
+            .stderr(Stdio::from(OwnedFd::from(tell)))
+            .process_group(0)
+            .spawn();
+        Some((supervisor.ok()?, told))
     }
 
     /// Passes on what a supervisor tells, until it ends. Returns whether it ended as
     /// planned. `broken` is since when there has been none.
-    fn listen(&self, told: Option<ChildStderr>, broken: &mut Option<Instant>) -> bool {
-        let mut planned = false;
+    fn listen(&self, mut told: UnixStream, broken: &mut Option<Instant>) -> bool {
+        let (mut heard, mut text, mut buffer) = (0, Vec::new(), [0; 1024]);
         // A ruined one may never stop talking. After this much nobody listens any
         // more, and it is replaced.
-        let told = told.map(|told| BufReader::new(told.take(LONGEST as u64)).split(b'\n'));
-        for line in told.into_iter().flatten() {
-            let Ok(line) = line else { break };
-            planned |= line == DONE.as_bytes();
-            if line == READY.as_bytes() {
-                if let Some(since) = broken.take() {
-                    let _ = self.say.send(Report::Restarted(since.elapsed()));
+        while heard < LONGEST {
+            match told.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => {
+                    heard += n;
+                    text.extend_from_slice(&buffer[..n]);
                 }
-                lock(&self.now).ready = true;
+                Err(e) if is_silence(&e) && !lock(&self.now).ended => {}
+                Err(_) => break,
             }
-            if let Some(report) = understand(&line) {
-                let _ = self.say.send(report);
+            while let Some(end) = text.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = text.drain(..=end).collect();
+                match &line[..end] {
+                    // Its last word. Somebody else may still hold the line.
+                    b if b == DONE.as_bytes() => return true,
+                    b if b == READY.as_bytes() => {
+                        if let Some(since) = broken.take() {
+                            let _ = self.say.send(Report::Restarted(since.elapsed()));
+                        }
+                        lock(&self.now).ready = true;
+                    }
+                    b if b == LOST.as_bytes() => lock(&self.now).lost = true,
+                    line => {
+                        if let Some(report) = understand(line) {
+                            let _ = self.say.send(report);
+                        }
+                    }
+                }
             }
         }
-        planned
+        false
     }
+}
+
+fn is_silence(e: &io::Error) -> bool {
+    use io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+    matches!(e.kind(), WouldBlock | TimedOut | Interrupted)
 }
 
 /// Every supervisor gets the same sockets, and their settings with them. Without this,

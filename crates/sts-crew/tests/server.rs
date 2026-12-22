@@ -4,6 +4,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use sts_core::host::get;
 use sts_core::site::SITE;
@@ -13,6 +14,16 @@ use sts_crew::{Cause, Part, Report, Server, Target, check, seal};
 fn server() -> Server {
     let port = TcpListener::bind("127.0.0.1:0").unwrap();
     Server::start(env!("CARGO_BIN_EXE_sts-engine").as_ref(), Mirrored::NAME, port).unwrap()
+}
+
+/// The real program, but every process does `first` before it begins.
+fn script(name: &str, first: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let program = std::env::temp_dir().join(format!("sts-{name}-{}", std::process::id()));
+    let engine = env!("CARGO_BIN_EXE_sts-engine");
+    std::fs::write(&program, format!("#!/bin/sh\n{first}\nexec '{engine}' \"$@\"\n")).unwrap();
+    std::fs::set_permissions(&program, PermissionsExt::from_mode(0o700)).unwrap();
+    program
 }
 
 /// A server that is never hurt, to compare with.
@@ -76,6 +87,33 @@ fn a_supervisor_that_hangs_is_replaced() {
     golden.check(&mut server, "/visits");
     golden.check(&mut server, "/visits");
     assert_eq!(restarts(&mut server), 1);
+}
+
+/// Whatever keeps supervisors from answering, it is no reason to give up engines that
+/// are fine, and the memory with them.
+#[test]
+fn healthy_engines_outlast_a_long_row_of_bad_supervisors() {
+    let hang = std::env::temp_dir().join(format!("sts-hang-{}", std::process::id()));
+    let program = script("slow", &format!("while [ -e {hang:?} ]; do /bin/sleep 0.05; done"));
+    let port = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut server = Server::start(&program, Mirrored::NAME, port).unwrap();
+    let mut golden = Golden::new();
+    golden.check(&mut server, "/visits");
+    std::fs::write(&hang, "").unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_secs(7));
+            std::fs::remove_file(&hang).unwrap();
+        });
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(8) {
+            golden.check(&mut server, "/visits");
+        }
+    });
+    let reports = server.reports();
+    assert!(!reports.iter().any(|r| matches!(r, Report::New)), "{reports:?}");
+    assert!(reports.iter().any(|r| matches!(r, Report::Restarted(_))), "{reports:?}");
+    std::fs::remove_file(&program).unwrap();
 }
 
 #[test]
@@ -241,6 +279,27 @@ fn slow_and_silly_clients_only_hold_it_up_for_a_moment() {
     golden.check(&mut server, "/visits");
     assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
     drop((silent, endless));
+}
+
+/// A supervisor that is hurt while it starts an engine may leave behind a child that
+/// holds everything it held: the port, and the line on which it told what happens.
+#[test]
+fn nobody_waits_for_a_child_that_a_supervisor_left_behind() {
+    let program = script("messy", "/bin/sleep 77 &");
+    let port = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut server = Server::start(&program, Mirrored::NAME, port).unwrap();
+    let mut golden = Golden::new();
+    let start = Instant::now();
+    let mut reports = Vec::new();
+    while start.elapsed() < Duration::from_secs(4) {
+        golden.check(&mut server, "/visits");
+        std::thread::sleep(Duration::from_millis(5));
+        reports.extend(server.reports());
+    }
+    assert!(reports.len() >= 2, "supervisors come and go: {reports:?}");
+    assert!(reports.iter().all(|r| matches!(r, Report::Replaced(_))), "{reports:?}");
+    drop(server);
+    std::fs::remove_file(&program).unwrap();
 }
 
 /// A program that is not a server at all must not hang or fill up its owner.

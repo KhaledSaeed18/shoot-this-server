@@ -27,6 +27,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable
       - run: cargo build --release
+      # The system remembers every connection for two minutes. This makes more of them
+      # than it has room for, and then it drops new ones.
+      - run: sudo sysctl -w net.netfilter.nf_conntrack_max=2000000
       - env:
           TRIALS: ${{ inputs.trials }}
           SEED: ${{ inputs.seed }}

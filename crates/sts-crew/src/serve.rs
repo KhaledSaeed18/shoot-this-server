@@ -34,6 +34,8 @@ pub const ENGINES: usize = 3;
 pub const NEW: &str = "new";
 pub const READY: &str = "ready";
 pub const DONE: &str = "done";
+/// It ends because it can do nothing with the engines.
+pub const LOST: &str = "lost";
 /// How long one supervisor lives, and how often an engine is renewed.
 const LIFE: Duration = Duration::from_secs(1);
 /// For the engines to agree, and for a client to say what it wants. If this is too
@@ -73,7 +75,7 @@ pub fn run(memory: &str, folder: &Path) -> io::Result<()> {
         engines: ENGINES,
         patience: PATIENCE,
     };
-    let (mut crew, new) = Crew::adopt(launcher, folder)?;
+    let (mut crew, new) = Crew::adopt(launcher, folder).inspect_err(|_| say(LOST))?;
     if new {
         // Said first. If this supervisor dies halfway, the next one may find new
         // engines and take them for old ones.
@@ -121,6 +123,7 @@ fn leave_with_parent() {
 }
 
 fn lost() -> io::Error {
+    say(LOST);
     io::Error::other("the engines do not agree")
 }
 

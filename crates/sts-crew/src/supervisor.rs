@@ -15,6 +15,7 @@ use std::io::{self, Read};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -94,6 +95,8 @@ impl Engine {
             .args([ENGINE, &launcher.memory, &place.to_string()])
             .arg(nest::file(folder, name, "pid"))
             .env_clear()
+            // Out of the supervisor's group, because that ends as a whole.
+            .process_group(0)
             .stdin(Stdio::from(OwnedFd::from(line)))
             .stdout(Stdio::from(OwnedFd::from(gun_line)))
             .stderr(Stdio::null())

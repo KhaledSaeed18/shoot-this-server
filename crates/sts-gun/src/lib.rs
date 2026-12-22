@@ -21,7 +21,7 @@ mod quiet;
 mod system;
 
 pub use cage::{CAGED, cage, disarm};
-pub use quiet::{die_quietly, end_process, forget_children};
+pub use quiet::{die_quietly, end_group, end_process, forget_children};
 
 /// What to aim at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

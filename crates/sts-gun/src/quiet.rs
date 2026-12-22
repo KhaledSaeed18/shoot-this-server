@@ -43,3 +43,11 @@ pub fn end_process(process: u32) {
         unsafe { kill(process, KILL) };
     }
 }
+
+/// Like [`end_process`], for a process that leads a group, and everyone in it.
+pub fn end_group(leader: u32) {
+    if let Ok(leader @ 2..) = c_int::try_from(leader) {
+        // SAFETY: sends a signal; no memory is involved.
+        unsafe { kill(-leader, KILL) };
+    }
+}
