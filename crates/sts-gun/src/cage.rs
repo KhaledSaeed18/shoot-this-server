@@ -80,7 +80,8 @@ fn lock() -> io::Result<()> {
     }
 }
 
-/// Memory, waiting for other threads, open files, and leaving.
+/// Memory, waiting for other threads, open files, and leaving. The standard
+/// library asks for the number of a thread the first time it has to wait.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod calls {
     pub const ARCHITECTURE: u32 = 0xC000_003E;
@@ -97,11 +98,13 @@ mod calls {
         15,  // rt_sigreturn
         17,  // pread64
         18,  // pwrite64
+        20,  // writev
         24,  // sched_yield
         25,  // mremap
         28,  // madvise
         60,  // exit
         131, // sigaltstack
+        186, // gettid
         202, // futex
         219, // restart_syscall
         228, // clock_gettime
@@ -117,6 +120,7 @@ mod calls {
         57,  // close
         63,  // read
         64,  // write
+        66,  // writev
         67,  // pread64
         68,  // pwrite64
         93,  // exit
@@ -128,6 +132,7 @@ mod calls {
         132, // sigaltstack
         135, // rt_sigprocmask
         139, // rt_sigreturn
+        178, // gettid
         214, // brk
         215, // munmap
         216, // mremap
