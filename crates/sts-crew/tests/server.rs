@@ -83,7 +83,7 @@ fn a_supervisor_that_is_ruined_is_replaced() {
     for round in 0..40 {
         golden.check(&mut server, "/visits");
         shooter.aim(Target::Supervisor);
-        shooter.fire(Target::Supervisor, Part::Data, round, 20_000);
+        shooter.fire_all(Target::Supervisor, Part::Data, round, 20_000);
     }
     golden.check(&mut server, "/visits");
     let restarts = restarts(&mut server);

@@ -11,8 +11,8 @@ use sts_gun::Part;
 
 /// The supervisor's files in the folder start with this.
 pub(crate) const SUPERVISOR: &str = "supervisor";
-/// Finding all targets takes a while on a busy computer.
-const AIMING: Duration = Duration::from_millis(500);
+/// Finding all targets, or hitting thousands, takes a while on a busy computer.
+const LONG: Duration = Duration::from_millis(500);
 const PATIENCE: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +25,7 @@ pub enum Target {
 pub struct Shooter {
     folder: PathBuf,
     lines: HashMap<String, UnixStream>,
+    number: u32,
     /// Engines that did not react. Damage can reach the gun too, and there is no
     /// point in waiting for it again and again.
     deaf: HashSet<String>,
@@ -32,7 +33,7 @@ pub struct Shooter {
 
 impl Shooter {
     pub(crate) fn new(folder: &Path) -> Self {
-        Shooter { folder: folder.into(), lines: HashMap::new(), deaf: HashSet::new() }
+        Shooter { folder: folder.into(), lines: HashMap::new(), number: 0, deaf: HashSet::new() }
     }
 
     /// Finds everything in a process that can be hit, so that [`fire`](Self::fire)
@@ -41,17 +42,28 @@ impl Shooter {
         self.order(target, protocol::AIM, &[], true).is_some()
     }
 
-    /// Flips `count` random bits anywhere in that part of a process. An engine whose
-    /// gun was destroyed by an earlier hit could never be hit again, so it is ended
-    /// instead.
+    /// Flips `count` random bits anywhere in that part of a process, while it goes
+    /// on working. An engine whose gun was destroyed by an earlier hit could never be
+    /// hit again, so it is ended instead.
     pub fn fire(&mut self, target: Target, part: Part, seed: u64, count: u32) {
-        let body = [seed.to_le_bytes().as_slice(), &count.to_le_bytes(), &[part as u8]].concat();
-        let fired = self.order(target, protocol::FIRE, &body, false).is_some();
+        let sent = self.order(target, protocol::FIRE, &shots(part, seed, count), false).is_some();
         if let Target::Engine(engine) = target
-            && !fired
+            && !sent
         {
             self.kill(engine);
         }
+    }
+
+    /// Like [`fire`](Self::fire), and waits until all of it has landed or the gun is
+    /// destroyed by its own shots. Otherwise a quick server could answer many
+    /// requests before the damage is done, and look tougher than it is.
+    pub fn fire_all(&mut self, target: Target, part: Part, seed: u64, count: u32) {
+        if let Target::Engine(engine) = target
+            && self.is_deaf(engine)
+        {
+            return self.kill(engine);
+        }
+        self.order(target, protocol::FIRE, &shots(part, seed, count), true);
     }
 
     /// Flips bits in one engine's arena, as [`Memory::flip`](sts_core::Memory::flip)
@@ -68,11 +80,22 @@ impl Shooter {
 
     /// Ends one engine's process at once, with no chance to react.
     pub fn kill(&mut self, engine: usize) {
-        let engines = nest::engines(&self.folder).unwrap_or_default();
-        let Some((_, name)) = engines.iter().rfind(|(place, _)| *place == engine) else { return };
-        if let Ok(process) = std::fs::read_to_string(nest::file(&self.folder, name, "pid")) {
+        let Some(name) = self.newest(engine) else { return };
+        // The number of a process that is gone may already belong to another one.
+        if UnixStream::connect(nest::file(&self.folder, &name, "line")).is_ok()
+            && let Ok(process) = std::fs::read_to_string(nest::file(&self.folder, &name, "pid"))
+        {
             process.parse().map(sts_gun::end_process).unwrap_or_default();
         }
+    }
+
+    fn newest(&self, engine: usize) -> Option<String> {
+        let engines = nest::engines(&self.folder).ok()?;
+        engines.into_iter().rfind(|(place, _)| *place == engine).map(|(_, name)| name)
+    }
+
+    fn is_deaf(&self, engine: usize) -> bool {
+        self.newest(engine).is_some_and(|name| self.deaf.contains(&name))
     }
 
     /// Everything one engine's arena stores, for drawing.
@@ -94,7 +117,11 @@ impl Shooter {
         if self.deaf.contains(&name) {
             return None;
         }
-        let patience = if kind == protocol::AIM { AIMING } else { PATIENCE };
+        let patience = match kind {
+            protocol::AIM | protocol::FIRE => LONG,
+            _ => PATIENCE,
+        };
+        self.number = self.number.wrapping_add(1);
         // A line from before may lead to a process that has since restarted, so
         // try once more with a new one.
         let known = self.lines.remove(&name);
@@ -103,23 +130,36 @@ impl Shooter {
             let Ok(mut line) = line else { continue };
             let _ = line.set_read_timeout(Some(patience));
             let _ = line.set_write_timeout(Some(patience));
-            if protocol::write(&mut line, kind, 0, body).is_err() {
+            if protocol::write(&mut line, kind, self.number, body).is_err() {
                 continue;
             }
-            let answer = if answers {
-                match protocol::read(&mut line) {
-                    Ok(answer) if answer.kind == kind => answer.body,
-                    _ => continue,
-                }
-            } else {
-                Vec::new()
-            };
-            self.lines.insert(name, line);
-            return Some(answer);
+            let answer = if answers { answer(&mut line, self.number) } else { Some(Vec::new()) };
+            if let Some(answer) = answer {
+                self.lines.insert(name, line);
+                return Some(answer);
+            }
+            if kind == protocol::FIRE {
+                // It was hit. Trying again would hit whoever took its place.
+                break;
+            }
         }
         if target != Target::Supervisor {
             self.deaf.insert(name);
         }
         None
+    }
+}
+
+fn shots(part: Part, seed: u64, count: u32) -> Vec<u8> {
+    [seed.to_le_bytes().as_slice(), &count.to_le_bytes(), &[part as u8]].concat()
+}
+
+/// Skips answers to earlier orders, which nobody waited for.
+fn answer(line: &mut UnixStream, number: u32) -> Option<Vec<u8>> {
+    loop {
+        let answer = protocol::read(line).ok()?;
+        if answer.number == number {
+            return Some(answer.body);
+        }
     }
 }

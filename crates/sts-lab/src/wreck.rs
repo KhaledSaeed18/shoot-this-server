@@ -134,7 +134,7 @@ fn single(seed: u64, trials: u64, part: Part, flips: u32) -> Tally {
             fight.shooter.aim(target);
             let mut alive = fight.ask(&traffic, |shooter| {
                 std::thread::sleep(delay);
-                shooter.fire(target, part, shot, flips);
+                shooter.fire_all(target, part, shot, flips);
             });
             tally.requests += 1;
             for _ in 1..traffic.len() {
@@ -176,7 +176,7 @@ fn storm(seed: u64, wrecks: u64, memory: &'static str, engines: usize) -> Tally 
                 if i == hit_at {
                     let target = Target::Engine(victim);
                     fight.shooter.aim(target);
-                    fight.ask(&traffic, |s| s.fire(target, Part::All, shot, LIVE_FLIPS));
+                    fight.ask(&traffic, |s| s.fire_all(target, Part::All, shot, LIVE_FLIPS));
                 } else {
                     fight.ask(&traffic, |_| {});
                 }

@@ -137,7 +137,7 @@ fn single(seed: u64, trials: u64, part: Part, flips: u32) -> Tally {
             fight.shooter.aim(Target::Supervisor);
             fight.ask(|shooter| {
                 std::thread::sleep(delay);
-                shooter.fire(Target::Supervisor, part, shot, flips);
+                shooter.fire_all(Target::Supervisor, part, shot, flips);
             });
             for _ in 1..fight.traffic.len() {
                 fight.ask(|_| {});
@@ -163,7 +163,7 @@ fn storm(seed: u64, wrecks: u64) -> Tally {
             for i in 0..LIVE_REQUESTS {
                 if i == hit_at {
                     fight.shooter.aim(target);
-                    fight.ask(|shooter| shooter.fire(target, Part::All, shot, LIVE_FLIPS));
+                    fight.ask(|shooter| shooter.fire_all(target, Part::All, shot, LIVE_FLIPS));
                 } else {
                     fight.ask(|_| {});
                 }

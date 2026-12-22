@@ -7,6 +7,7 @@ use crate::Pages;
 use std::ffi::{c_char, c_int, c_void};
 use std::io;
 use std::ops::Range;
+use std::time::Duration;
 
 const VM_REGION_BASIC_INFO_64: c_int = 9;
 const VM_REGION_EXTENDED_INFO: c_int = 13;
@@ -16,6 +17,10 @@ const MINCORE_COPIED: u8 = 0x40;
 const MINCORE_ANONYMOUS: u8 = 0x80;
 /// Copy-on-write, private, and private seen through an alias.
 const PRIVATE_SHARE_MODES: [u8; 3] = [1, 2, 6];
+const TRULY_SHARED: u8 = 5;
+const VM_INHERIT_COPY: i32 = 1;
+/// Milliseconds to wait for a region to become private.
+const PATIENCE: u32 = 50;
 
 unsafe extern "C" {
     static mach_task_self_: u32;
@@ -70,16 +75,34 @@ fn written_pages() -> io::Result<Vec<Range<usize>>> {
         let Some(basic) = region(&mut address, &mut size, VM_REGION_BASIC_INFO_64) else {
             break;
         };
-        let (mut same, mut same_size) = (address, size);
-        let extended = region(&mut same, &mut same_size, VM_REGION_EXTENDED_INFO);
-        let share_mode = extended.map_or(0, |info| info[7].to_le_bytes()[3]);
         let writable = basic[0] & VM_PROT_WRITE != 0;
-        if writable && same == address && PRIVATE_SHARE_MODES.contains(&share_mode) {
+        if writable && is_private(address, size, basic[2]) {
             collect(address as usize..(address + size) as usize, page, &mut found)?;
         }
         address += size;
     }
     Ok(found)
+}
+
+/// Whether nobody outside this process can see the region.
+fn is_private(address: u64, size: u64, inheritance: i32) -> bool {
+    for _ in 0..PATIENCE {
+        let (mut same, mut same_size) = (address, size);
+        let extended = region(&mut same, &mut same_size, VM_REGION_EXTENDED_INFO);
+        let Some(info) = extended.filter(|_| same == address) else { return false };
+        let share_mode = info[7].to_le_bytes()[3];
+        if PRIVATE_SHARE_MODES.contains(&share_mode) {
+            return true;
+        }
+        if share_mode != TRULY_SHARED || inheritance != VM_INHERIT_COPY {
+            return false;
+        }
+        // The kernel goes by how many users the memory has. While another thread is
+        // in the middle of touching it for the first time, it counts one too many.
+        // That passes, unlike real sharing.
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    false
 }
 
 fn collect(range: Range<usize>, page: usize, found: &mut Vec<Range<usize>>) -> io::Result<()> {

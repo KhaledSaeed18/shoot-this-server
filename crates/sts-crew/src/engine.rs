@@ -106,7 +106,7 @@ pub fn take_hits(
             // The process that was aimed at may have been replaced since.
             let aimed = gun.targets(Part::All).next().is_some() || gun.aim().is_ok();
             fire(&gun, &order);
-            aimed
+            aimed && protocol::write(&mut &*back, order.kind, order.number, &[]).is_ok()
         }
         _ => rest(order, back),
     }

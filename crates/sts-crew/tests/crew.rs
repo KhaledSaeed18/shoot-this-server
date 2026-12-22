@@ -139,7 +139,7 @@ fn wreck_many(part: Part, flips: u32) {
         let target = Target::Engine(engine);
         // Fails if damage from before has reached the gun, which is no loss.
         shooter.aim(target);
-        golden.check(&mut crew, "/visits", || shooter.fire(target, part, round, flips));
+        golden.check(&mut crew, "/visits", || shooter.fire_all(target, part, round, flips));
         for path in ["/", "/prime?n=97", "/nope", "/visits"] {
             golden.check(&mut crew, path, || {});
         }
