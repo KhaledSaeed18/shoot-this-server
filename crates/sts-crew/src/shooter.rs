@@ -41,10 +41,17 @@ impl Shooter {
         self.order(target, protocol::AIM, &[], true).is_some()
     }
 
-    /// Flips `count` random bits anywhere in that part of a process.
+    /// Flips `count` random bits anywhere in that part of a process. An engine whose
+    /// gun was destroyed by an earlier hit could never be hit again, so it is ended
+    /// instead.
     pub fn fire(&mut self, target: Target, part: Part, seed: u64, count: u32) {
         let body = [seed.to_le_bytes().as_slice(), &count.to_le_bytes(), &[part as u8]].concat();
-        self.order(target, protocol::FIRE, &body, false);
+        let fired = self.order(target, protocol::FIRE, &body, false).is_some();
+        if let Target::Engine(engine) = target
+            && !fired
+        {
+            self.kill(engine);
+        }
     }
 
     /// Flips bits in one engine's arena, as [`Memory::flip`](sts_core::Memory::flip)

@@ -95,7 +95,11 @@ impl Fight {
 /// Counts what the server reported. True if it lost its memory.
 fn hear(server: &mut Server, tally: &mut Tally) -> bool {
     let mut forgot = false;
-    for report in server.reports() {
+    let reports = server.reports();
+    if reports.iter().any(|r| matches!(r, Report::New)) {
+        eprintln!("lost its memory: {reports:?}");
+    }
+    for report in reports {
         match report {
             Report::New => forgot = true,
             Report::Restarted(_) => tally.toppled += 1,
