@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use sts_core::host::get;
 use sts_core::site::SITE;
 use sts_core::{Memory, Mirrored, Outcome, Plain, Rng, serve};
-use sts_crew::{Cause, Crew, Launcher, Lost};
+use sts_crew::{Cause, Crew, Launcher, Lost, Part};
 
 fn crew(memory: &'static str, engines: usize) -> Crew {
     Crew::new(Launcher {
@@ -100,18 +100,36 @@ fn an_engine_that_notices_its_damage_gives_up() {
 
 #[test]
 fn a_wrecked_process_never_reaches_the_client() {
+    wreck_many(Part::Data, 20_000);
+}
+
+/// Damaged machine code can do anything, including give a wrong answer that looks
+/// right.
+#[test]
+fn ruined_machine_code_never_reaches_the_client() {
+    if Part::PROGRAM_CAN_BE_HIT {
+        wreck_many(Part::Program, 5_000);
+        wreck_many(Part::All, 20_000);
+    }
+}
+
+fn wreck_many(part: Part, flips: u32) {
     let (mut crew, mut golden) = (crew(Mirrored::NAME, 3), Golden::new());
     let mut rng = Rng::new(5);
     for round in 0..60 {
         let engine = rng.below(3) as usize;
         crew.aim(engine);
-        golden.check(&mut crew, "/visits", |t| t.fire(engine, round, 20_000));
+        golden.check(&mut crew, "/visits", |t| t.fire(engine, part, round, flips));
         for path in ["/", "/prime?n=97", "/nope", "/visits"] {
             golden.check(&mut crew, path, |_| {});
         }
     }
     let replaced = causes(&mut crew);
-    assert!(replaced.len() > 30, "20,000 flips should usually be fatal: {}", replaced.len());
+    assert!(
+        replaced.len() > 30,
+        "{flips} flips in {part:?} should usually be fatal: {}",
+        replaced.len()
+    );
     golden.check_engines::<Mirrored>(&mut crew);
 }
 
@@ -126,14 +144,56 @@ fn renewing_changes_nothing_for_the_client() {
     golden.check_engines::<Mirrored>(&mut crew);
 }
 
-/// The limit of the design: two at once is too many. It must say so, and a new
-/// server must be able to take over.
+/// One survivor is enough: the supervisor knows the fingerprint of the right
+/// state, so nobody has to vote on it.
 #[test]
-fn losing_two_engines_at_once_is_noticed() {
+fn two_engines_can_be_lost_in_the_same_request() {
+    let (mut crew, mut golden) = (crew(Mirrored::NAME, 3), Golden::new());
+    for survivor in 0..3 {
+        golden.check(&mut crew, "/visits", |_| {});
+        for i in (0..3).filter(|&i| i != survivor) {
+            crew.kill(i);
+        }
+        golden.check(&mut crew, "/visits", |_| {});
+        assert_eq!(causes(&mut crew).len(), 3, "everyone went back one request");
+        golden.check_engines::<Mirrored>(&mut crew);
+    }
+}
+
+#[test]
+fn two_arenas_can_be_ruined_in_the_same_request() {
     let (mut crew, mut golden) = (crew(Mirrored::NAME, 3), Golden::new());
     golden.check(&mut crew, "/visits", |_| {});
-    crew.kill(0);
-    crew.kill(2);
+    let copy = SITE.image.len() as u32 * 10;
+    for i in 0..2 {
+        crew.flip(i, &[8, 9, copy + 8, copy + 9]);
+    }
+    golden.check(&mut crew, "/visits", |_| {});
+    golden.check_engines::<Mirrored>(&mut crew);
+}
+
+/// The way the server used to be lost: one engine dies, and another cannot hand
+/// over the state, which nobody knew because it had never been asked to.
+#[test]
+fn a_failed_handover_is_survived_and_found_early() {
+    let (mut crew, mut golden) = (crew(Mirrored::NAME, 3), Golden::new());
+    golden.check(&mut crew, "/visits", |_| {});
+    crew.freeze(1);
+    assert_eq!(crew.renew(0), Ok(()));
+    assert_eq!(causes(&mut crew), [(0, Cause::Renewed), (1, Cause::Silent)]);
+    golden.check(&mut crew, "/visits", |_| {});
+    golden.check_engines::<Mirrored>(&mut crew);
+}
+
+/// The limit of the design. It must say so, and a new server must be able to
+/// take over.
+#[test]
+fn losing_all_three_engines_at_once_is_noticed() {
+    let (mut crew, mut golden) = (crew(Mirrored::NAME, 3), Golden::new());
+    golden.check(&mut crew, "/visits", |_| {});
+    for i in 0..3 {
+        crew.kill(i);
+    }
     assert_eq!(crew.ask(&get("/visits")), Err(Lost::NoMajority));
     assert_eq!(crew.ask(&get("/visits")), Err(Lost::NoMajority), "lost until told otherwise");
     crew.start_over().unwrap();

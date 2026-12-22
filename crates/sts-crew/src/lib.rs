@@ -6,7 +6,8 @@
 //! from the state its peers agree on.
 //!
 //! So any one of three engines may be destroyed at any moment: its arena, its
-//! interpreter's working memory, its stack, its heap. The supervisor itself is
+//! interpreter's working memory, its stack, its heap and, on Linux, its machine
+//! code. The supervisor itself is
 //! trusted. It lives in `supervisor.rs` and `protocol.rs` and nowhere else.
 //!
 //! A crew of one has nobody to disagree with. It is what the unprotected server
@@ -18,4 +19,5 @@ mod protocol;
 mod supervisor;
 
 pub use engine::run_if_asked;
+pub use sts_gun::Part;
 pub use supervisor::{Cause, Crew, Launcher, Lost, Replaced};

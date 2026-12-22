@@ -1,5 +1,9 @@
 //! Finds written pages through the Mach virtual memory calls.
+//!
+//! Code is not a target here: macOS ends a process as soon as it runs a page of
+//! its own code that was changed.
 
+use crate::Pages;
 use std::ffi::{c_char, c_int, c_void};
 use std::io;
 use std::ops::Range;
@@ -40,7 +44,23 @@ fn region(address: &mut u64, size: &mut u64, flavor: c_int) -> Option<[i32; 9]> 
     (result == 0).then_some(info)
 }
 
-pub fn written_pages() -> io::Result<Vec<Range<usize>>> {
+pub struct Access;
+
+impl Access {
+    pub fn new() -> io::Result<Self> {
+        Ok(Access)
+    }
+
+    pub fn pages(&self) -> io::Result<Pages> {
+        Ok(Pages { data: written_pages()?, ..Pages::default() })
+    }
+
+    pub fn flip_program(&self, _address: usize, _mask: u8) {
+        unreachable!("there are no such targets on macOS")
+    }
+}
+
+fn written_pages() -> io::Result<Vec<Range<usize>>> {
     // SAFETY: takes no arguments and cannot fail.
     let page = unsafe { getpagesize() } as usize;
     let mut found = Vec::new();

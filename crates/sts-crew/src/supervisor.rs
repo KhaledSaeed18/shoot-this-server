@@ -87,11 +87,14 @@ impl Engine {
                 _ => return Some(Err(Cause::Died)),
             },
         }
-        match protocol::take(&mut self.inbox) {
-            Ok(None) => None,
-            Ok(Some(m)) if (m.kind, m.number) == (kind, number) => Some(Ok(m.body)),
-            // Nonsense, or the answer to a different question.
-            _ => Some(Err(Cause::Died)),
+        loop {
+            match protocol::take(&mut self.inbox) {
+                Ok(None) => return None,
+                Ok(Some(m)) if (m.kind, m.number) == (kind, number) => return Some(Ok(m.body)),
+                // A late answer to an earlier question. Nobody waits for it now.
+                Ok(Some(m)) if m.number < number => {}
+                _ => return Some(Err(Cause::Died)),
+            }
         }
     }
 
@@ -125,6 +128,8 @@ pub enum Cause {
     Silent,
     /// Nothing was wrong; it was simply its turn.
     Renewed,
+    /// Its peers were lost, so it went back one request together with them.
+    Rewound,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -152,6 +157,9 @@ pub struct Crew {
     /// Why each empty place is empty, and since when.
     gone: Vec<Option<(Cause, Instant)>>,
     lost: Option<Lost>,
+    /// Fingerprint of the state most engines last agreed on. With it, a single
+    /// engine is enough to prove what the state is.
+    agreed: u64,
     number: u32,
     replaced: Vec<Replaced>,
 }
@@ -162,6 +170,7 @@ impl Crew {
             engines: Vec::new(),
             gone: Vec::new(),
             lost: None,
+            agreed: 0,
             number: 0,
             replaced: Vec::new(),
             launcher,
@@ -177,6 +186,7 @@ impl Crew {
             self.engines.push(Some(Engine::start(&self.launcher, &self.launcher.image)?));
         }
         self.gone = vec![None; self.launcher.engines];
+        self.agreed = protocol::digest(&self.launcher.image);
         self.lost = None;
         Ok(())
     }
@@ -197,30 +207,46 @@ impl Crew {
         during: impl FnOnce(&mut Self),
     ) -> Result<Vec<u8>, Lost> {
         self.still_here()?;
+        let first = self.vote(request, during);
+        // A crew of one has nobody to learn from.
+        if first.is_ok() || self.engines.len() == 1 {
+            return first.or_else(|lost| self.lose(lost));
+        }
+        let again = self.rewind().and_then(|()| self.vote(request, |_| {}));
+        again.or_else(|lost| self.lose(lost))
+    }
+
+    fn vote(&mut self, request: &[u8], during: impl FnOnce(&mut Self)) -> Result<Vec<u8>, Lost> {
         self.order_all(protocol::ASK, request);
         during(self);
-        let answers = self.collect(protocol::ASK, self.launcher.patience);
-        let Some(winner) = majority(&answers) else { return self.lose(Lost::NoMajority) };
+        let answers =
+            self.collect(protocol::ASK, self.launcher.patience, |a| majority(a).is_some());
+        // If the vote fails, nobody is dismissed yet: anyone may still know the
+        // state before it.
+        let Some(winner) = majority(&answers) else { return Err(Lost::NoMajority) };
         let reply = match winner.split_first_chunk::<9>() {
-            Some(([protocol::REPLIED, ..], reply)) => reply.to_vec(),
-            // Nobody is dismissed, so that the damage can still be looked at.
+            Some(([protocol::REPLIED, state @ ..], reply)) => {
+                self.agreed = u64::from_le_bytes(*state);
+                reply.to_vec()
+            }
             Some(([protocol::CRASHED, ..], reason)) => {
-                return self.lose(Lost::Stopped(String::from_utf8_lossy(reason).into()));
+                return Err(Lost::Stopped(String::from_utf8_lossy(reason).into()));
             }
-            _ => return self.lose(Lost::NoMajority),
+            _ => return Err(Lost::NoMajority),
         };
-        for (i, answer) in answers.iter().enumerate() {
-            match answer {
-                Some(Ok(vote)) if vote == winner => {}
-                Some(Ok(vote)) if vote.first() == Some(&protocol::CRASHED) => {
-                    self.dismiss(i, Cause::GaveUp);
-                }
-                Some(Ok(_)) => self.dismiss(i, Cause::Outvoted),
-                Some(Err(cause)) => self.dismiss(i, *cause),
-                None => self.dismiss(i, Cause::Silent),
-            }
-        }
+        self.dismiss_unless(&answers, |vote| vote == winner);
         Ok(reply)
+    }
+
+    /// Takes the last request back: everyone starts again from the state before
+    /// it, which any single engine can supply.
+    fn rewind(&mut self) -> Result<(), Lost> {
+        let image = self.agreed_state(protocol::BEFORE)?;
+        for i in 0..self.engines.len() {
+            self.dismiss(i, Cause::Rewound);
+        }
+        self.refill(&image);
+        Ok(())
     }
 
     /// Fills empty places with new engines that continue from the state the
@@ -228,27 +254,20 @@ impl Crew {
     pub fn heal(&mut self) -> Result<(), Lost> {
         self.still_here()?;
         if self.engines.iter().any(Option::is_none) {
-            let image = self.agreed_state()?;
-            for i in 0..self.engines.len() {
-                let Some((cause, since)) = self.gone[i] else { continue };
-                // If this fails the others carry on, and the next call tries again.
-                if let Ok(engine) = Engine::start(&self.launcher, &image) {
-                    self.fill(i, engine, cause, since);
-                }
-            }
+            let image = self.agreed_state(protocol::IMAGE).or_else(|lost| self.lose(lost))?;
+            self.refill(&image);
         }
         Ok(())
     }
 
     /// Replaces an engine that seems fine. Damage that has not shown itself yet
-    /// disappears with the old process.
+    /// disappears with the old process. Asking everyone for the state also finds
+    /// out in good time who could not hand it over in an emergency.
     pub fn renew(&mut self, engine: usize) -> Result<(), Lost> {
-        self.heal()?;
-        let since = Instant::now();
-        let image = self.agreed_state()?;
-        if let Ok(new) = Engine::start(&self.launcher, &image) {
-            self.fill(engine, new, Cause::Renewed, since);
-        }
+        self.still_here()?;
+        let image = self.agreed_state(protocol::IMAGE).or_else(|lost| self.lose(lost))?;
+        self.dismiss(engine, Cause::Renewed);
+        self.refill(&image);
         Ok(())
     }
 
@@ -260,17 +279,20 @@ impl Crew {
     /// Everything each engine stores, for drawing. Not part of any decision.
     pub fn raw(&mut self) -> Vec<Option<Vec<u8>>> {
         self.order_all(protocol::RAW, &[]);
-        let answers = self.collect(protocol::RAW, GRACE);
+        let answers = self.collect(protocol::RAW, GRACE, |a| majority(a).is_some());
         answers.into_iter().map(|a| a.and_then(Result::ok)).collect()
     }
 
-    fn agreed_state(&mut self) -> Result<Vec<u8>, Lost> {
-        self.order_all(protocol::IMAGE, &[]);
-        let answers = self.collect(protocol::IMAGE, self.launcher.patience);
-        match majority(&answers).filter(|image| image.len() == self.launcher.image.len()) {
-            Some(image) => Ok(image.clone()),
-            None => self.lose(Lost::NoMajority),
-        }
+    /// The state with the fingerprint everyone agreed on, from whoever has it.
+    /// Engines that cannot supply it are dismissed.
+    fn agreed_state(&mut self, which: u8) -> Result<Vec<u8>, Lost> {
+        let agreed = self.agreed;
+        let right = |image: &Vec<u8>| protocol::digest(image) == agreed;
+        let one_is_right = |a: &[Answer]| a.iter().flatten().flatten().any(right);
+        self.order_all(which, &[]);
+        let answers = self.collect(which, self.launcher.patience, one_is_right);
+        self.dismiss_unless(&answers, right);
+        answers.into_iter().flatten().flatten().find(right).ok_or(Lost::NoMajority)
     }
 
     fn still_here(&self) -> Result<(), Lost> {
@@ -290,10 +312,15 @@ impl Crew {
         }
     }
 
-    /// Waits for everybody, but not for long once most of them agree.
-    fn collect(&mut self, kind: u8, patience: Duration) -> Vec<Answer> {
+    /// Waits for everybody, but not for long once `enough` finds what it needs.
+    fn collect(
+        &mut self,
+        kind: u8,
+        patience: Duration,
+        enough: impl Fn(&[Answer]) -> bool,
+    ) -> Vec<Answer> {
         let mut until = Instant::now() + patience;
-        let mut agreed = false;
+        let mut hurry = false;
         let mut answers: Vec<Answer> =
             self.gone.iter().map(|gone| gone.map(|(cause, _)| Err(cause))).collect();
         while answers.iter().any(Option::is_none) && Instant::now() < until {
@@ -302,8 +329,8 @@ impl Crew {
                     *answer = engine.listen(kind, self.number);
                 }
             }
-            if !agreed && majority(&answers).is_some() {
-                agreed = true;
+            if !hurry && enough(&answers) {
+                hurry = true;
                 until = until.min(Instant::now() + GRACE);
             }
         }
@@ -316,10 +343,34 @@ impl Crew {
         }
     }
 
+    fn dismiss_unless(&mut self, answers: &[Answer], right: impl Fn(&Vec<u8>) -> bool) {
+        for (i, answer) in answers.iter().enumerate() {
+            let cause = match answer {
+                Some(Ok(answer)) if right(answer) => continue,
+                Some(Ok(a)) if a.first() == Some(&protocol::CRASHED) => Cause::GaveUp,
+                Some(Ok(_)) => Cause::Outvoted,
+                Some(Err(cause)) => *cause,
+                None => Cause::Silent,
+            };
+            self.dismiss(i, cause);
+        }
+    }
+
     fn dismiss(&mut self, engine: usize, cause: Cause) {
         // Dropping the engine kills its process.
         if self.engines[engine].take().is_some() {
             self.gone[engine] = Some((cause, Instant::now()));
+        }
+    }
+
+    /// If an engine does not start the others carry on, and the next call of
+    /// [`heal`](Self::heal) tries again.
+    fn refill(&mut self, image: &[u8]) {
+        for i in 0..self.engines.len() {
+            let Some((cause, since)) = self.gone[i] else { continue };
+            if let Ok(engine) = Engine::start(&self.launcher, image) {
+                self.fill(i, engine, cause, since);
+            }
         }
     }
 

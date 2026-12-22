@@ -150,12 +150,12 @@
       the size, so each shot hits it 7.5 times on average.</p>
     <h2>What does wrecking an engine do?</h2>
     <p>It flips 10,000 random bits in all the memory one engine is using, not only the part drawn
-      here. That almost always kills it. The unprotected server has one engine, so it goes down. In
-      the other, the two remaining engines agree on what is true, and a new engine continues from
-      there. A client never notices.</p>
+      here<span id="code" hidden>, and that includes its own machine code</span>. That almost always
+      kills it. The unprotected server has one engine, so it goes down. In the other, a new engine
+      continues from what the remaining ones agree on. A client never notices.</p>
     <h2>Is it unbreakable?</h2>
-    <p>No. Losing two engines at the same moment stops it. The supervisor that compares the engines
-      is also out of your reach.</p>
+    <p>No. Losing all three engines at the same moment stops it. The supervisor that compares the
+      engines is also out of your reach.</p>
     <h2>Can I ask it something myself?</h2>
     <p>Yes. Open <a href="protected/visits">the protected visit counter</a> or
       <a href="unprotected/visits">the unprotected one</a>. A damaged page is blocked before it
@@ -194,6 +194,7 @@ const REBUILT = {
   'gave up': 'It found damage it could not repair.',
   'died': 'Its process died.',
   'silent': 'It stopped answering.',
+  'rewound': 'Two engines failed at once. All went back one step.',
 };
 
 // One engine's memory, drawn as squares.
@@ -426,6 +427,7 @@ function connect() {
       // The server was updated while this page was open.
       if (version !== null && version !== m.page) return location.reload();
       version = m.page;
+      document.getElementById('code').hidden = !m.code;
     }
     if (m.start) m.start.forEach((side, i) => lanes[i].start(side));
     else m.now.forEach((side, i) => lanes[i].update(side));

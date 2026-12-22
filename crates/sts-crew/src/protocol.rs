@@ -6,17 +6,20 @@ use std::io::{self, Read, Write};
 /// Orders to an engine. Answers repeat the order's kind and number.
 pub const ASK: u8 = 1;
 pub const LOAD: u8 = 2;
+/// The state now, and the state before the last request.
 pub const IMAGE: u8 = 3;
-pub const RAW: u8 = 4;
+pub const BEFORE: u8 = 4;
+pub const RAW: u8 = 5;
 /// Finds everything in the process that can be hit, so that a later [`FIRE`]
 /// lands at once.
-pub const AIM: u8 = 5;
+pub const AIM: u8 = 6;
 /// Damage on purpose: the whole process, arena bits, or silence. No answer.
-pub const FIRE: u8 = 6;
-pub const FLIP: u8 = 7;
-pub const FREEZE: u8 = 8;
+pub const FIRE: u8 = 7;
+pub const FLIP: u8 = 8;
+pub const FREEZE: u8 = 9;
 
-/// First byte of the answer to [`ASK`].
+/// First byte of the answer to [`ASK`]. The fingerprint of the state comes next,
+/// then the reply or the reason for giving up.
 pub const REPLIED: u8 = 0;
 pub const CRASHED: u8 = 1;
 

@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use sts_core::site::SITE;
 use sts_core::{Memory, Mirrored, Outcome, Plain, serve};
-use sts_crew::{Cause, Crew, Launcher};
+use sts_crew::{Cause, Crew, Launcher, Part};
 
 /// Bits flipped in one engine's process. It has about seven million that matter.
 const SIZES: [u32; 5] = [1, 10, 100, 1_000, 10_000];
@@ -119,19 +119,19 @@ fn sum(parts: Vec<Tally>) -> Tally {
 
 /// Hits one engine once, at a random moment of a request, and watches what
 /// becomes of it over the next requests.
-fn single(seed: u64, trials: u64, flips: u32) -> Tally {
+fn single(seed: u64, trials: u64, part: Part, flips: u32) -> Tally {
     let traffic = requests();
     sum(at_once(trials, |worker| {
         let mut fight = Fight::new(Mirrored::NAME, 3);
         let mut tally = Tally::default();
         for trial in (worker..trials).step_by(3) {
-            let mut rng = trial_rng(seed ^ u64::from(flips) << 32, trial);
+            let mut rng = trial_rng(seed ^ u64::from(flips) << 32 ^ (part as u64) << 60, trial);
             let victim = rng.below(3) as usize;
             let (delay, shot) = (Duration::from_micros(rng.below(200)), rng.next_u64());
             fight.crew.aim(victim);
             let mut alive = fight.ask(&traffic, |crew| {
                 std::thread::sleep(delay);
-                crew.fire(victim, shot, flips);
+                crew.fire(victim, part, shot, flips);
             });
             tally.requests += 1;
             for _ in 1..traffic.len() {
@@ -172,7 +172,7 @@ fn storm(seed: u64, wrecks: u64, memory: &'static str, engines: usize) -> Tally 
             for i in 0..LIVE_REQUESTS {
                 if i == hit_at {
                     fight.crew.aim(victim);
-                    fight.ask(&traffic, |crew| crew.fire(victim, shot, LIVE_FLIPS));
+                    fight.ask(&traffic, |crew| crew.fire(victim, Part::All, shot, LIVE_FLIPS));
                 } else {
                     fight.ask(&traffic, |_| {});
                 }
@@ -193,9 +193,8 @@ fn storm(seed: u64, wrecks: u64, memory: &'static str, engines: usize) -> Tally 
     }))
 }
 
-pub fn report(seed: u64, trials: u64) {
+fn singles(seed: u64, trials: u64, part: Part) -> Vec<Duration> {
     let of = |tally: &Tally, cause| *tally.causes.get(&cause).unwrap_or(&0);
-    println!("One engine of three is hit once, then 20 requests follow.\n");
     println!(
         "| bits flipped | trials | engine still fine | outvoted | gave up | died | silent | \
          wrong replies | server lost |"
@@ -203,7 +202,7 @@ pub fn report(seed: u64, trials: u64) {
     println!("|---|---|---|---|---|---|---|---|---|");
     let mut rebuilds = Vec::new();
     for flips in SIZES {
-        let t = single(seed, trials / SIZES.len() as u64, flips);
+        let t = single(seed, trials / SIZES.len() as u64, part, flips);
         let hurt: u64 = t.causes.values().sum();
         println!(
             "| {flips} | {} | {:.1}% | {} | {} | {} | {} | {} of {} | {} |",
@@ -218,9 +217,22 @@ pub fn report(seed: u64, trials: u64) {
             t.lost,
         );
         if t.bystanders > 0 {
-            println!("\n({} unhurt engines were too slow and were replaced too.)\n", t.bystanders);
+            eprintln!("{} unhurt engines were too slow and were replaced too", t.bystanders);
         }
         rebuilds.extend(t.rebuilds);
+    }
+    rebuilds
+}
+
+pub fn report(seed: u64, trials: u64) {
+    println!("One engine of three is hit once, then 20 requests follow.\n");
+    println!("**Hit in its data**\n");
+    let mut rebuilds = singles(seed, trials, Part::Data);
+    if Part::PROGRAM_CAN_BE_HIT {
+        println!("\n**Hit in its machine code and constants**\n");
+        rebuilds.extend(singles(seed, trials, Part::Program));
+    } else {
+        println!("\nThis system does not let machine code be changed; Linux does.");
     }
     rebuilds.sort();
     if let (Some(middle), Some(slow)) =

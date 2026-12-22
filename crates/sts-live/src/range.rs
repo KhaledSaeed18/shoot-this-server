@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use sts_core::host::get;
 use sts_core::{Mirrored, Plain, Rng};
+use sts_crew::Part;
 
 /// One round: shots land, both servers answer one request, repairs run.
 const ROUND: Duration = Duration::from_millis(20);
@@ -20,8 +21,7 @@ const ROUND: Duration = Duration::from_millis(20);
 /// the protected server's life ten thousand times.
 const EVERYONE: Rule = Rule { rate: 100.0, burst: 200.0 };
 const ONE_VISITOR: Rule = Rule { rate: 20.0, burst: 50.0 };
-/// Engines wrecked per second. One at a time: the crew survives losing any one
-/// engine, and needs a moment to replace it.
+/// Engines wrecked per second.
 const WRECKS: Rule = Rule { rate: 1.0, burst: 1.0 };
 const WRECKS_EACH: Rule = Rule { rate: 0.5, burst: 2.0 };
 const QUESTIONS: Rule = Rule { rate: 5.0, burst: 20.0 };
@@ -142,8 +142,9 @@ impl Range {
         state.watchers.push(sender);
         let sides = [state.unprotected.snapshot(), state.protected.snapshot()];
         let first = format!(
-            "{{\"page\":{},\"shots\":{},\"watching\":{},\"start\":{}}}",
+            "{{\"page\":{},\"code\":{},\"shots\":{},\"watching\":{},\"start\":{}}}",
             page_version(),
+            Part::PROGRAM_CAN_BE_HIT,
             state.shots,
             state.watchers.len(),
             json::list(sides)

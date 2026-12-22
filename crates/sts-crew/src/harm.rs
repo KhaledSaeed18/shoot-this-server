@@ -3,6 +3,7 @@
 
 use crate::protocol;
 use crate::supervisor::Crew;
+use sts_gun::Part;
 
 impl Crew {
     /// Flips bits in one engine's arena, as [`Memory::flip`](sts_core::Memory::flip)
@@ -19,11 +20,11 @@ impl Crew {
         self.wait_for(engine, protocol::AIM);
     }
 
-    /// Flips `count` random bits anywhere in one engine's process: its stacks,
-    /// its heap, its libraries' data.
-    pub fn fire(&mut self, engine: usize, seed: u64, count: u32) {
+    /// Flips `count` random bits anywhere in that part of one engine's process.
+    pub fn fire(&mut self, engine: usize, part: Part, seed: u64, count: u32) {
         let mut body = seed.to_le_bytes().to_vec();
         body.extend(count.to_le_bytes());
+        body.push(part as u8);
         self.order(engine, protocol::FIRE, &body);
     }
 

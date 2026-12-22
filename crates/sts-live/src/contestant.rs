@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 use sts_core::site::SITE;
 use sts_core::{Memory, Outcome, Plain, Rng, serve};
-use sts_crew::{Cause, Crew, Launcher, Lost, Replaced};
+use sts_crew::{Cause, Crew, Launcher, Lost, Part, Replaced};
 
 /// Rounds a broken server stays on show before a fresh one takes its place.
 const SHOW_STOPPED: u32 = 200;
@@ -148,7 +148,7 @@ impl<M: Memory> Contestant<M> {
         if !matches!(self.health, Health::Stopped(_)) {
             let engine = rng.below(self.views.len() as u64) as usize;
             self.crew.aim(engine);
-            self.crew.fire(engine, rng.next_u64(), WRECK);
+            self.crew.fire(engine, Part::All, rng.next_u64(), WRECK);
         }
     }
 
@@ -195,7 +195,7 @@ impl<M: Memory> Contestant<M> {
         let why = match lost {
             Lost::Stopped(reason) => format!("It {reason}."),
             Lost::NoMajority if self.views.len() == 1 => "Its only engine was destroyed.".into(),
-            Lost::NoMajority => "Two of its engines broke at the same moment.".into(),
+            Lost::NoMajority => "All of its engines broke at the same moment.".into(),
         };
         self.fail(Health::Stopped(why));
     }
@@ -353,5 +353,6 @@ fn name(cause: Cause) -> &'static str {
         Cause::Died => "died",
         Cause::Silent => "silent",
         Cause::Renewed => "renewed",
+        Cause::Rewound => "rewound",
     }
 }

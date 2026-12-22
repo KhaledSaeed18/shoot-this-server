@@ -1,0 +1,34 @@
+# Runs the experiments on Linux, where machine code can be hit too. Start it by
+# hand; the tables appear on the page of the run.
+name: experiments
+on:
+  workflow_dispatch:
+    inputs:
+      trials:
+        description: Trials for the wreck experiment
+        default: "10000"
+      seed:
+        description: Seed
+        default: "1"
+
+permissions:
+  contents: read
+
+jobs:
+  wreck:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: cargo build --release
+      - env:
+          TRIALS: ${{ inputs.trials }}
+          SEED: ${{ inputs.seed }}
+        run: |
+          set -o pipefail
+          ./target/release/sts-lab wreck --trials "$TRIALS" --seed "$SEED" | tee -a "$GITHUB_STEP_SUMMARY"
+          ./target/release/sts-lab bench | tee -a "$GITHUB_STEP_SUMMARY"

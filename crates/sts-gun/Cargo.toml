@@ -11,6 +11,11 @@ publish.workspace = true
 [dependencies]
 sts-core = { path = "../sts-core" }
 
+# Starts itself again in a cage, so it needs its own `main`.
+[[test]]
+name = "cage"
+harness = false
+
 # The only crate that may use unsafe code: corrupting a process is its job.
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
