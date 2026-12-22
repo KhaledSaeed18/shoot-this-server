@@ -12,6 +12,10 @@ use sts_crew::{Cause, Part, Report, Server, Shooter, Target};
 
 /// How long the news that a server forgot everything may take to get here.
 const NEWS: Duration = Duration::from_millis(50);
+/// Enough to end a supervisor at once.
+const FATAL_FLIPS: u32 = 100_000;
+const TAKEOVER_SIZES: [u32; 4] = [30, 100, 300, 1000];
+const TAKEOVER_REQUESTS: usize = 6;
 
 fn start_server() -> Server {
     let program = std::env::current_exe().expect("this program has a path");
@@ -149,6 +153,27 @@ fn single(seed: u64, trials: u64, part: Part, flips: u32) -> Tally {
     }))
 }
 
+/// Ends a supervisor, and hits the next one while it looks for the engines and takes
+/// over. Then few flips are worse than many, because it may live on with a wrong idea.
+fn takeover(seed: u64, trials: u64, flips: u32) -> Tally {
+    sum(at_once(trials, |worker| {
+        let mut fight = Fight::new();
+        for trial in (worker..trials).step_by(3) {
+            let mut rng = trial_rng(!seed ^ u64::from(flips) << 32, trial);
+            let (first, second) = (rng.next_u64(), rng.next_u64());
+            fight.ask(|shooter| {
+                shooter.fire(Target::Supervisor, Part::Data, first, FATAL_FLIPS);
+                shooter.fire(Target::Supervisor, Part::All, second, flips);
+            });
+            for _ in 1..TAKEOVER_REQUESTS {
+                fight.ask(|_| {});
+            }
+            fight.tally.trials += 1;
+        }
+        fight.tally
+    }))
+}
+
 /// Wrecks a random process of the four, again and again.
 fn storm(seed: u64, wrecks: u64) -> Tally {
     sum(at_once(wrecks, |worker| {
@@ -201,6 +226,28 @@ fn singles(seed: u64, trials: u64, part: Part) {
     }
 }
 
+fn takeovers(seed: u64, trials: u64) {
+    println!(
+        "| bits flipped | trials | supervisors replaced | wrong replies | server lost | \
+         typical wait | 99.9% | longest |"
+    );
+    println!("|---|---|---|---|---|---|---|---|");
+    for flips in TAKEOVER_SIZES {
+        let start = Instant::now();
+        let t = takeover(seed, trials / TAKEOVER_SIZES.len() as u64, flips);
+        println!(
+            "| {flips} | {} | {} | {} of {} | {} | {} |",
+            t.trials,
+            t.toppled,
+            t.wrong,
+            t.requests,
+            t.lost,
+            waits(&t.waits)
+        );
+        eprintln!("takeover {flips}: {:.0?}", start.elapsed());
+    }
+}
+
 pub fn report(seed: u64, trials: u64) {
     println!("The supervisor is hit once, then 20 requests follow.\n");
     println!("**Hit in its data**\n");
@@ -211,6 +258,9 @@ pub fn report(seed: u64, trials: u64) {
     } else {
         println!("\nThis system does not let machine code be changed; Linux does.");
     }
+
+    println!("\nThe supervisor is ended, and the next one is hit while it takes over.\n");
+    takeovers(seed, trials);
 
     println!("\n{LIVE_FLIPS} flips in one of all four processes every {LIVE_REQUESTS} requests.\n");
     let start = Instant::now();
