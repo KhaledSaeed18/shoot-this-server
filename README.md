@@ -1,112 +1,154 @@
 # Shoot this server
 
-A web server that keeps answering while you flip random bits in its memory, or
-destroy any of the four processes that run it.
+[![ci](https://github.com/KhaledSaeed18/shoot-this-server/actions/workflows/ci.yml/badge.svg)](https://github.com/KhaledSaeed18/shoot-this-server/actions/workflows/ci.yml)
+[![container](https://github.com/KhaledSaeed18/shoot-this-server/actions/workflows/container.yml/badge.svg)](https://github.com/KhaledSaeed18/shoot-this-server/actions/workflows/container.yml)
 
-The whole server lives in one small block of memory called the arena: its
-machine code, registers, stack, page text and counters. Every bit of it can be
-hit while it runs. Three engine processes each run their own copy, and a fourth,
-the supervisor, compares every answer and rebuilds whichever engine breaks. If the
-supervisor breaks, the next one takes over. The same server without protection
-takes the same fire, so you can see what the protection is worth.
+A fault-tolerant web server that keeps answering correctly while random bits are
+flipped in its live memory, and while any one of the four processes that run it is
+destroyed, including its machine code.
+
+It is a research prototype in Rust without external dependencies. It combines
+error-correcting memory, triple modular redundancy across processes, end-to-end
+checksums and continuous process renewal, and it ships with the fault injector and the
+experiments that measure whether they work.
 
 ![The live page. The unprotected server is down, because its only engine was destroyed. The protected one has taken 190 hits, shows yellow patches where it repaired itself, has just rebuilt its third engine in 6 ms, replaced a wrecked supervisor in 3 ms, and still works.](docs/range.jpg)
 
-## Open the range
+## Results
 
-You need [Rust](https://rustup.rs). There are no other dependencies.
+One process is wrecked every 50 requests, by flipping 10,000 random bits in its stacks,
+heap, library data and machine code. Every reply is compared with that of a server that
+is never hurt. Measured on Linux on ARM64:
+
+| Configuration | Wrecked | Wrecks | Requests | Wrong replies | Server lost |
+|---|---|---|---|---|---|
+| One engine, plain memory | the engine | 1,000 | 50,000 | 5 | 996 |
+| One engine, self-repairing memory | the engine | 1,000 | 50,000 | 0 | 995 |
+| **Three engines and a supervisor** | any of the four | 20,000 | 1,000,000 | **0** | **0** |
+
+The last row gave the same result on x86-64. A separate search aimed 1,440,000 hits at
+the weakest points of the supervisor and lost no server either. That bounds the failure
+rate, but [does not prove that it is zero](docs/RESULTS.md#confidence).
+
+The memory encodings under steady fire, at eight hits per 1,528 bytes and request, with
+one repair pass after each request:
+
+| Encoding | Size | Failures after one random hit | Mean requests until failure |
+|---|---|---|---|
+| `plain` | 1.00x | 51% | 0.1 |
+| `secded`: 8 check bits per 32 data bits | 1.25x | 0 of 10,000 | 7 |
+| `voted`: three copies, bitwise majority | 3.00x | 0 of 10,000 | 87 |
+| `mirrored`: two `secded` copies | 2.50x | 0 of 10,000 | **17,792** |
+
+When `voted` finally fails, about four in five failures are silent: the wrong value wins
+the vote and a wrong page goes out. The encodings with check bits stopped instead, in
+every run. [All results and methods](docs/RESULTS.md).
+
+## How it works
+
+```mermaid
+flowchart LR
+    client(["Client"]) --> watchdog
+    subgraph trusted ["Trusted"]
+        watchdog["Watchdog<br>owns the port, seals requests,<br>checks proofs, ends processes"]
+    end
+    subgraph exposed ["Exposed to faults"]
+        supervisor["Supervisor<br>votes and rebuilds,<br>lives one second"]
+        e0["Engine 0"]
+        e1["Engine 1"]
+        e2["Engine 2"]
+    end
+    watchdog -- "sealed request" --> supervisor
+    supervisor -- "reply and two proofs" --> watchdog
+    supervisor <--> e0
+    supervisor <--> e1
+    supervisor <--> e2
+```
+
+- **Arena.** The served program runs on a small virtual machine. Its registers, code,
+  page text, counters and stack all live in one block of 1,528 bytes, encoded as
+  `mirrored`. The interpreter keeps no state of its own, so no part of the program is
+  out of reach.
+- **Engines.** Three processes each run their own copy. Every request goes to all of
+  them, and an answer needs a majority on both the reply and the resulting state.
+- **Supervisor.** It votes, and replaces any engine that disagrees, stops or goes
+  silent, typically in about 2 ms. It is not trusted: replies carry proofs from two
+  engines, which the watchdog checks, and the supervisor keeps no state worth saving.
+- **Watchdog.** About 550 lines that hold the port, start a new supervisor every second,
+  verify the proofs and decide which engines may live.
+
+[The architecture](docs/ARCHITECTURE.md) describes the protocol, the state transfer and
+the recovery paths. [The fault model](docs/FAULT_MODEL.md) lists what can be hit, what
+is trusted and what is not covered.
+
+## Getting started
+
+The project needs [Rust](https://rustup.rs) 1.89 or newer on Linux or macOS, and nothing
+else.
 
 ```bash
 cargo run --release -p sts-live
 ```
 
-Then open <http://localhost:7070> and shoot. You pull the trigger; the server
-picks where each shot lands.
+This opens the live range on <http://localhost:7070>: the protected server next to an
+unprotected one, both under the same fire. You choose when to shoot, and the range
+chooses where each shot lands.
 
-## What happens when you shoot it
-
-| Memory | Size | One random hit | Requests answered under steady fire |
-|---|---|---|---|
-| Plain, like a normal program | 1x | Breaks it 51% of the time | 0.1 |
-| Check bits | 1.25x | Repaired | 7 |
-| Three copies and a vote | 3x | Repaired | 87 |
-| Two copies with check bits | 2.5x | Repaired | **17,792** |
-
-Steady fire here means eight hits per request on every 1,528 bytes, with one
-repair pass after each request. The last row is about 2 to 2.6 times slower than
-plain memory. [All results, and how to repeat them](docs/RESULTS.md).
-
-The surprise is how they fail. When three copies finally lose, they usually
-**lie**: the damaged value wins the vote and a wrong page goes out. The memories
-with check bits noticed the damage and stopped, in every run.
-
-## What happens when you wreck a process
-
-Wrecking flips 10,000 random bits in everything one process is using: its stacks,
-its heap, its libraries and, on Linux, the machine code it is running. Here one
-process was wrecked every 50 requests:
-
-| Server | What was wrecked | Wrecks | Wrong replies | Server lost |
-|---|---|---|---|---|
-| One engine, no protection | the engine | 1,000 | 5 | 996 times |
-| One engine with self-repairing memory | the engine | 1,000 | 0 | 995 times |
-| **Three engines and a supervisor** | any of the four | 20,000 | **0 in 1,000,000** | **0** |
-
-A new engine takes over in about 2 ms. Even two engines lost in the same request
-do no harm: an 8-byte fingerprint of the last agreed state is kept, so a single
-survivor can prove that its state is the right one.
-
-A damaged supervisor cannot cheat either. It passes answers on, but each needs
-proofs from two engines, and those are checked outside. It lives for one second
-anyway, and leaves nothing behind that the next one must believe.
-
-## What comes next
-
-1. **Done:** everything the program stores can be hit, and it repairs itself.
-2. **Done:** three engines that check each other and rebuild one that breaks.
-3. **Done:** the engines' own machine code can be hit.
-4. **Done:** the supervisor can be hit too. Only a small watchdog and the operating
-   system are out of reach.
-5. A public range, where anybody can shoot.
-
-## What is here
-
-| Path | What it is |
-|---|---|
-| [`site/site.asm`](site/site.asm) | The server that gets shot, in its own small assembly language |
-| [`crates/sts-core`](crates/sts-core) | The arena, the virtual machine, the assembler and the trusted host |
-| [`crates/sts-crew`](crates/sts-crew) | The engine processes, the supervisor that compares and rebuilds them, and the watchdog that replaces the supervisor |
-| [`crates/sts-gun`](crates/sts-gun) | Finds and flips bits anywhere in its own process. All unsafe code is here, apart from the one call to it |
-| [`crates/sts-lab`](crates/sts-lab) | Experiments that fire at the server and count what happens |
-| [`crates/sts-live`](crates/sts-live) | The live page, the trigger and the trusted front door |
-
-## Repeat the experiments
+To repeat the experiments and run the tests:
 
 ```bash
-cargo run --release -p sts-lab -- campaign
-cargo run --release -p sts-lab -- wreck
-cargo run --release -p sts-lab -- topple
+cargo run --release -p sts-lab -- campaign   # single hits in the arena
+cargo run --release -p sts-lab -- siege      # steady fire until something fails
+cargo run --release -p sts-lab -- wreck      # engine processes destroyed
+cargo run --release -p sts-lab -- topple     # the supervisor, then any process
+cargo run --release -p sts-lab -- bench      # what the protection costs
 cargo test --release
 ```
 
-`wreck` destroys engines, `topple` destroys the supervisor and then any process.
+On macOS a process cannot change its own signed code, so only Linux exposes machine
+code to the faults.
 
-To put a range of your own on the internet, see [the hosting guide](docs/HOSTING.md).
+## Repository
 
-## What this does not claim
+| Path | Contents |
+|---|---|
+| [`site/site.asm`](site/site.asm) | The served program, in the machine's assembly language |
+| [`crates/sts-core`](crates/sts-core) | Memory encodings, virtual machine, assembler |
+| [`crates/sts-crew`](crates/sts-crew) | Engines, supervisor, watchdog and the protocol between them |
+| [`crates/sts-gun`](crates/sts-gun) | Fault injector, system-call sandbox and process control |
+| [`crates/sts-lab`](crates/sts-lab) | The experiments |
+| [`crates/sts-live`](crates/sts-live) | The live range: web front end, rate limits, visualisation |
 
-A watchdog of about 550 lines is trusted: it holds the port, starts the next
-supervisor, checks the proofs and ends old engines. It cannot be hit, and it is
-not protected. No server was lost in 1,440,000 hits aimed at the supervisor's weakest
-spots, but [that is a limit, not a proof](docs/RESULTS.md#how-sure-is-this). Losing all
-three engines at the same moment loses the server's memory. And all engines run the same
-program, so this protects against damage, not against bugs.
-[The full list of what is trusted](docs/PROTECTION.md).
+| Document | Contents |
+|---|---|
+| [Architecture](docs/ARCHITECTURE.md) | Components, protocol, recovery, timing |
+| [Fault model](docs/FAULT_MODEL.md) | Targets, trusted computing base, guarantees, limits |
+| [Results](docs/RESULTS.md) | Methods, measurements, defects found on the way |
+| [Hosting](docs/HOSTING.md) | Running the live range on a public address |
+| [Development](docs/DEVELOPMENT.md) | Building, testing, CI, known issues |
 
-Neither self-repairing programs nor voting computers are a new idea. In
-[a 2006 study](https://pg.ucsd.edu/publications/inference-for-data-structure-repair_ISSTA-2006.pdf),
-a running game often repaired itself while a hired team corrupted its memory.
+## Status
 
-## Licence
+The four planned stages are complete: self-repairing memory, redundant engines, faults
+in machine code, and a supervisor that can be destroyed. Development is paused. A public
+instance of the live range was planned and has not been deployed. The
+[container image](docs/HOSTING.md) for it is built and attacked in CI.
 
-Apache-2.0
+## Limits
+
+- Losing all three engines at the same moment loses the server's state.
+- All engines run the same program. The design masks random damage, not software bugs.
+- Proofs and seals are checksums, not cryptographic signatures. They stop accidents, not
+  an attacker who chooses which bits to flip.
+
+## Related work
+
+None of the building blocks is new: error-correcting and mirrored memory, triple modular
+redundancy and software rejuvenation are established techniques. Programs that survive
+the corruption of their own memory have been studied before, for example in
+[a 2006 study of data structure repair](https://pg.ucsd.edu/publications/inference-for-data-structure-repair_ISSTA-2006.pdf),
+where a running game often repaired itself while a hired team corrupted its memory.
+
+## License
+
+[Apache-2.0](LICENSE)

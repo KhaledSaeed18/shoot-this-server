@@ -1,41 +1,46 @@
 # Results
 
-Measured on an Apple M4, except where noted. The first two experiments can be
-repeated exactly from their seed. The next two destroy real processes, and where a
-process keeps things in memory is up to the operating system, so their counts
-differ a little each time.
+This document reports how the server behaves under the faults defined in
+[the fault model](FAULT_MODEL.md), what the protection costs, and which defects the
+experiments found.
 
-```bash
-cargo run --release -p sts-lab -- campaign
-cargo run --release -p sts-lab -- siege
-cargo run --release -p sts-lab -- wreck
-cargo run --release -p sts-lab -- topple
-cargo run --release -p sts-lab -- bench
-```
+## Method
 
-## The four memories
+| Experiment | Question | Command |
+|---|---|---|
+| [Campaign](#1-single-hits-in-the-arena) | What does one random flip in the arena do? | `sts-lab campaign` |
+| [Siege](#2-steady-fire) | How long does each encoding last under steady fire? | `sts-lab siege` |
+| [Wreck](#3-destroyed-engines) | What if an engine process is destroyed? | `sts-lab wreck` |
+| [Topple](#4-destroyed-supervisor) | What if the supervisor, or any process, is destroyed? | `sts-lab topple` |
+| [Bench](#5-cost) | What does the protection cost? | `sts-lab bench` |
 
-| Memory | What it stores | Size | First combination of hits that can break it |
-|---|---|---|---|
-| `plain` | One copy | 1.00x | Any one hit |
-| `secded` | One copy, plus 8 check bits per 32 data bits | 1.25x | Two hits in the same word |
-| `voted` | Three copies, majority vote on every bit | 3.00x | The same bit in two copies |
-| `mirrored` | Two copies, each with check bits | 2.50x | Four hits on the same word |
+Run them with `cargo run --release -p sts-lab -- <experiment>`. The options `--trials N`
+and `--seed N` change the size and the seed.
 
-Mirroring memory that already has error correction is an old idea in server
-hardware. Nothing here claims to have invented it.
+- **Workload.** A fixed list of 20 requests: the home page, the visit counter, prime
+  tests, an unknown path, a malformed number and an unsupported method.
+- **Oracle.** Every reply is compared byte for byte with that of an undamaged server that
+  received the same requests.
+- **Wrong reply** means that a client received a reply that differs. **Server lost** means
+  that the state was lost, or that no valid reply arrived within the time limit.
+- **Intervals** are 95% Wilson score intervals for proportions, and 95% intervals of the
+  mean otherwise.
+- **Reproducibility.** Campaign and siege are deterministic for a given seed. Wreck and
+  topple destroy real processes whose memory layout is chosen by the operating system, so
+  their counts vary slightly.
+- **Platforms.** Campaign, siege and the encoding overheads were measured on an Apple M4.
+  Everything that involves processes ran on GitHub-hosted Linux machines, ARM64 and
+  x86-64, through [the experiments workflow](../.github/workflows/experiments.yml),
+  because only Linux exposes machine code to the faults. Tables show ARM64 unless noted.
 
-## 1. What does one random hit do?
+## 1. Single hits in the arena
 
-About half of all single hits break the unprotected server, and most of those
-make it send a wrong reply without noticing. No single hit broke a protected one.
+Each run starts a new server, plays the 20 requests (6,000 instructions), flips one
+uniformly chosen stored bit and classifies the result by the first effect that a client
+could notice. "Hidden" means that every reply was right but the final memory differs.
+"Failed" counts wrong replies, crashes and hangs. 10,000 runs per row, seed 1.
 
-"Hidden" means every reply was right but the memory ended up different.
-"Failed" counts wrong replies, crashes and hangs.
-
-10000 runs per row, seed 1. Each run: 20 requests, 6000 instructions, one flip.
-
-**Hit while working**
+**Hit between two instructions of a request**
 
 | memory | bits | no effect | hidden | wrong reply | crash | hang | failed (95% range) |
 |---|---|---|---|---|---|---|---|
@@ -44,7 +49,7 @@ make it send a wrong reply without noticing. No single hit broke a protected one
 | voted | 36672 | 10000 | 0 | 0 | 0 | 0 | 0.00% (0.00 to 0.04) |
 | mirrored | 30560 | 10000 | 0 | 0 | 0 | 0 | 0.00% (0.00 to 0.04) |
 
-Where the plain server was hit:
+Unprotected server, by region:
 
 | region | hits | no effect | hidden | wrong reply | crash | hang | failed |
 |---|---|---|---|---|---|---|---|
@@ -56,7 +61,7 @@ Where the plain server was hit:
 | stack | 219 | 21 | 169 | 1 | 28 | 0 | 13% |
 | padding | 33 | 0 | 33 | 0 | 0 | 0 | 0% |
 
-**Hit while waiting**
+**Hit while waiting for a request**
 
 | memory | bits | no effect | hidden | wrong reply | crash | hang | failed (95% range) |
 |---|---|---|---|---|---|---|---|
@@ -65,7 +70,7 @@ Where the plain server was hit:
 | voted | 36672 | 10000 | 0 | 0 | 0 | 0 | 0.00% (0.00 to 0.04) |
 | mirrored | 30560 | 10000 | 0 | 0 | 0 | 0 | 0.00% (0.00 to 0.04) |
 
-Where the plain server was hit:
+Unprotected server, by region:
 
 | region | hits | no effect | hidden | wrong reply | crash | hang | failed |
 |---|---|---|---|---|---|---|---|
@@ -77,19 +82,20 @@ Where the plain server was hit:
 | stack | 219 | 50 | 169 | 0 | 0 | 0 | 0% |
 | padding | 33 | 0 | 33 | 0 | 0 | 0 | 0% |
 
-Zero failures in 10,000 runs does not mean zero risk. It supports "below about
-0.04%" at 95% confidence. Here there is also a proof by exhaustion: the tests hit
-every single stored bit once and check that it is repaired.
+About half of all single flips break the unprotected server, and most of those produce a
+wrong reply rather than a crash. No single flip broke an encoded arena. The statistical
+bound of 0.04% is not needed here: a test flips every stored bit once and verifies that
+it is repaired.
 
-These failure rates belong to this server, which wastes almost no memory. A
-normal program has large areas it rarely reads, so it would survive more hits.
+The failure rate is specific to this server, whose arena contains almost no unused
+memory. A typical program reads much of its memory rarely, and would survive more hits.
 
-## 2. How long does it last under steady fire?
+## 2. Steady fire
 
-Fire is measured per area, so a bigger memory takes proportionally more hits.
-
-200 sieges per row, seed 1. One request, then one repair pass, per round.
-Fire is the average number of hits per round on every 1528 bytes.
+Hits arrive as a Poisson process while the server works, and one scrub pass follows each
+request. The rate is defined per area, so a larger encoding takes proportionally more
+hits. "Fire" is the mean number of hits per round on every 1,528 bytes. 200 sieges per
+row, seed 1.
 
 | memory | fire | hits per round | predicted requests to damage | requests to damage | requests to failure | lied | stopped |
 |---|---|---|---|---|---|---|---|
@@ -106,31 +112,34 @@ Fire is the average number of hits per round on every 1528 bytes.
 | voted | 8 | 24.00 | 64 | 64.1 ± 8.2 | 87.0 ± 11.8 | 80% | 20% |
 | mirrored | 8 | 20.00 | 16291 | 17716 ± 2283 | 17792 ± 2278 | 0% | 100% |
 
-Three things stand out:
+The predicted values count only the smallest fatal combination of hits. With *W* words and
+*λ* hits per bit and round, the expected number of requests until damage is:
 
-1. **The formulas hold.** Predicted and measured numbers agree wherever the
-   experiment could run. The predictions count only the smallest fatal
-   combination and ignore repairs made by normal reads and writes, so real life
-   is usually a little longer.
-2. **Voting lies.** When three copies finally fail, about 4 in 5 failures are
-   wrong replies that look fine. The wrong value simply wins the vote. The
-   memories with check bits stopped instead, in every run here.
-3. **Two checked copies beat three plain ones.** `mirrored` is smaller than
-   `voted`, takes the same fire per area, and lasts about 200 times longer at the
-   heaviest fire. At lighter fire the predicted gap grows to thousands.
+| Encoding | Smallest fatal combination | Expected requests |
+|---|---|---|
+| `secded` | two hits in one 40-bit word | 1 / (W · (40λ)² / 2) |
+| `voted` | the same bit in two of three copies | 1 / (W · 96λ²) |
+| `mirrored` | two hits in each copy, or three deceptive hits in one and one in the other | 1 / (W · (40λ)⁴ · (1/4 + p/3)) |
 
-"Not run" rows are predictions only. They would take too long to fail.
+Here *p* = 0.277 is the share of triple flips that the code mistakes for a single one.
+Rows with a prediction above 100,000 requests were not run.
 
-## 3. What if a whole engine is destroyed?
+1. **The model holds.** Prediction and measurement agree wherever the experiment could
+   run. Measured values tend to be slightly higher, because normal reads and writes also
+   repair damage.
+2. **Majority voting fails silently.** About four in five failures of `voted` are wrong
+   replies. The encodings with check bits stopped in every run.
+3. **Two checked copies outlast three plain ones.** `mirrored` is smaller than `voted` and
+   lasts about 200 times longer at the heaviest fire. The predicted gap grows to more than
+   10,000 times at the lightest.
 
-Measured on Linux on ARM, by [this workflow](../.github/workflows/experiments.yml),
-because Linux lets machine code be changed while it runs.
+## 3. Destroyed engines
 
-Three engine processes run the server and vote. One of them is hit once, at a
-random moment of a request. Then 20 requests follow, each compared with a server
-that was never hurt.
+Three engines vote, and the supervisor is part of the trusted test program. One engine is
+hit once at a random moment of a request, and 20 requests are checked. The columns from
+"outvoted" to "silent" say how the supervisor noticed the damage.
 
-**Hit in its data**
+**Data: stacks, heap, writable library data**
 
 | bits flipped | trials | engine still fine | outvoted | gave up | died | silent | wrong replies | server lost |
 |---|---|---|---|---|---|---|---|---|
@@ -140,7 +149,7 @@ that was never hurt.
 | 1000 | 4000 | 0.4% | 33 | 8 | 3676 | 265 | 0 of 80000 | 0 |
 | 10000 | 4000 | 0.5% | 15 | 0 | 3921 | 44 | 0 of 80000 | 0 |
 
-**Hit in its machine code and constants**
+**Machine code and constants**
 
 | bits flipped | trials | engine still fine | outvoted | gave up | died | silent | wrong replies | server lost |
 |---|---|---|---|---|---|---|---|---|
@@ -150,14 +159,14 @@ that was never hurt.
 | 1000 | 4000 | 2.3% | 98 | 72 | 3469 | 270 | 0 of 80000 | 0 |
 | 10000 | 4000 | 1.8% | 11 | 19 | 3818 | 82 | 0 of 80000 | 0 |
 
-One flip in a process rarely matters: most of what a process uses is read once or
-never again. That is why the arena, where half of all flips are fatal, is the
-harder test per bit, and why a wreck uses 10,000.
+A single flip in a process rarely matters, because most of what a process has mapped is
+read once or never again. This is why a wreck uses 10,000 flips, and why the arena is the
+harder test per bit.
 
-Rebuilding an engine took 2.3ms typically, and at most 12.6ms in 99 of 100 cases.
+Replacing an engine took 2.3 ms in the median and 12.6 ms at the 99th percentile.
 
-The next table copies the live range: 10,000 flips anywhere in one engine every
-50 requests, and damage left to hide until that engine's turn to be renewed.
+**Repeated wrecks.** One engine is wrecked every 50 requests with 10,000 flips anywhere in
+the process. Damage that does not show stays until the engine is renewed.
 
 | server | wrecks | requests | wrong replies | server lost | lost per wreck, 95% |
 |---|---|---|---|---|---|
@@ -165,19 +174,16 @@ The next table copies the live range: 10,000 flips anywhere in one engine every
 | one engine, repairs itself | 1000 | 50000 | 0 | 995 | 98.83% to 99.79% |
 | three engines | 20000 | 1000000 | 0 | 0 | 0.00% to 0.02% |
 
-The same experiment on Linux on Intel gave the same picture: another 20,000 wrecks
-and 1,000,000 requests, with 0 wrong replies and 0 lost servers.
+On x86-64, another 20,000 wrecks and 1,000,000 requests gave 0 wrong replies and 0 lost
+servers. The second row shows why redundant processes are needed: self-repairing memory
+does not help when the process that performs the repair is destroyed.
 
-The middle row is why voting is needed. Self-repairing memory does not help when
-the process that does the repairing is destroyed.
+## 4. Destroyed supervisor
 
-## 4. What if the supervisor is destroyed?
+This is the complete server on a real port. The supervisor is hit once at a random moment
+of a request, and 20 requests are checked. Every trial uses a new server.
 
-Every answer passes through the supervisor, so this is the harder test. Clients
-talk to it over a real port. It is hit once, at a random moment of a request, and 20
-requests follow. Every trial gets a new server.
-
-**Hit in its data**
+**Data: stacks, heap, writable library data**
 
 | bits flipped | trials | supervisor still fine | wrong replies | server lost | typical wait | 99.9% | longest |
 |---|---|---|---|---|---|---|---|
@@ -187,7 +193,7 @@ requests follow. Every trial gets a new server.
 | 1000 | 4000 | 1.4% | 0 of 80000 | 0 | 464.9µs | 135.3ms | 1.1s |
 | 10000 | 4000 | 0.6% | 0 of 80000 | 0 | 448.0µs | 107.9ms | 1.1s |
 
-**Hit in its machine code and constants**
+**Machine code and constants**
 
 | bits flipped | trials | supervisor still fine | wrong replies | server lost | typical wait | 99.9% | longest |
 |---|---|---|---|---|---|---|---|
@@ -197,11 +203,10 @@ requests follow. Every trial gets a new server.
 | 1000 | 4000 | 3.2% | 0 of 80000 | 0 | 440.1µs | 505.7ms | 1.1s |
 | 10000 | 4000 | 1.8% | 0 of 80000 | 0 | 467.8µs | 247.4ms | 1.1s |
 
-**Hit while it takes over**
-
-The weakest moment is the start, when a supervisor looks for the engines and learns
-their state. Here one supervisor is ended, and the next is hit as soon as its gun is
-ready. Fewer flips are used here, because one that dies at once does no harm.
+**During takeover.** The most vulnerable moment is the start, when a supervisor finds the
+engines and learns their state. Here one supervisor is ended, and its successor is hit as
+soon as its injector is ready. The numbers of flips are lower, because a supervisor that
+dies at once does no harm.
 
 | bits flipped | trials | supervisors replaced | wrong replies | server lost | typical wait | 99.9% | longest |
 |---|---|---|---|---|---|---|---|
@@ -210,100 +215,105 @@ ready. Fewer flips are used here, because one that dies at once does no harm.
 | 300 | 5000 | 5474 | 0 of 30000 | 0 | 456.7µs | 1.0s | 2.1s |
 | 1000 | 5000 | 8849 | 0 of 30000 | 0 | 821.3µs | 1.0s | 1.1s |
 
-**Everything at once**
-
-Then the live range again, but now any of the four processes is wrecked every 50
-requests:
+**Any process.** The conditions of the live range: one of the four processes, chosen at
+random, is wrecked every 50 requests.
 
 | wrecks | supervisors replaced | engines replaced | requests | wrong replies | server lost | typical wait | 99.9% | longest |
 |---|---|---|---|---|---|---|---|---|
 | 20000 | 5056 | 14888 | 1000000 | 0 | 0 | 458.7µs | 135.3ms | 1.1s |
 
-On Linux on Intel, another 20,000 wrecks and 1,000,000 requests also gave no wrong
-reply and no lost server.
+On x86-64, another 20,000 wrecks and 1,000,000 requests gave 0 wrong replies and 0 lost
+servers.
 
-Most requests notice nothing. A wreck costs a few milliseconds if the process
-dies. The long waits come from supervisors that hang instead: they get one second
-before they are replaced.
+Most requests are not affected. If the supervisor dies, the delay is a few milliseconds.
+The long waits come from supervisors that hang, which are replaced after one second.
 
-### What went wrong on the way
+### Confidence
 
-The first version of this looked finished: it passed its tests and survived thousands
-of wrecks. Larger runs then found these, one by one:
+The tables above are too small to show the rarest failures. A separate search therefore
+concentrated on the weakest points: 100 flips in the supervisor's machine code, and 30 or
+100 flips during takeover.
 
-| What happened | How often | Why | What changed |
+| Version | Aimed hits | State lost | Wrong replies | No reply for 10 s |
+|---|---|---|---|---|
+| Before the search | 720,000 | 17 | 1 | not counted separately |
+| Only the watchdog ends engines | 720,000 | 2 | 0 | 0 |
+| Process groups end together | 720,000 | 1 | 0 | 0 |
+| Replies need engines that can be found | 2,100,000 | 0 | 0 | 3 |
+| **Port reopened before every start (final)** | **1,440,000** | **0** | **0** | **0** |
+
+The second version also lost 4 servers in 300,000 further hits during takeover on ARM64.
+
+Half of the final hits ran on ARM64 and half on x86-64. No failure in 1,440,000 hits
+bounds the failure rate below 1 in 480,000 for this mix of scenarios, with 95% confidence.
+
+This is a bound, not a proof. Until the last version, every round of the search revealed
+a kind of failure that nobody had predicted. More may exist in places at which nobody has
+aimed.
+
+### Defects found
+
+The first version with an untrusted supervisor passed its tests and survived thousands of
+wrecks. Larger experiments then found these defects, in this order:
+
+| Symptom | Rate | Root cause | Correction |
 |---|---|---|---|
-| A wrong page went out | 1 in 700 wrecks | Letters flipped while the answer passed through the supervisor | Two engines must vouch for each answer, and the outside checks it |
-| A visit was counted twice | 3 in 60 test runs | The damaged supervisor lost the key of a question and made up its own | It can no longer make keys or seals |
-| Memory was lost, with three healthy engines | 7 in 32,000 wrecks | One supervisor left a time limit on the socket that all of them share, so no successor could wait for a caller | The outside cleans the socket |
-| A wrong page, vouched for by two engines | 1 in 2.7 million requests | The supervisor spoiled the state and then fingerprinted it, and all engines loaded it | Only the engine that made a state may fingerprint it |
-| The watchdog waited forever | Once | A ruined supervisor left a child behind that held the line open | Supervisors end with all their children |
-| Memory was lost, with three healthy engines, again | 1 in 20,000 wrecks | A supervisor was hit while it looked for the engines, believed that there were none, and started a new server | Only the outside may decide that. Aimed at that moment, the old version failed 10 times in 24,000, and the new one 2 times in 40,000 |
-| Memory was lost on several servers at once | 7 in one run | The experiment made more connections than Linux remembers, everything stalled, and the watchdog blamed the engines | It gives up engines only for their own fault |
-| Memory was lost, with healthy engines, a third time | 17 in 720,000 aimed hits, and one wrong page | A damaged supervisor replaced good engines with useless ones: dead, impossible to find, or bound to end with it | Only the outside ends engines, and their notes tell it which ones to keep. That left 2 |
-| Three healthy engines, but nobody could talk to them | 2 in 720,000 | A new engine begins as a copy of its supervisor. One copy of a ruined supervisor hung, and kept all three busy | Until it runs as an engine, it ends together with the supervisor. That left 1 |
-| The engines were several questions behind | 1 in 720,000 | A supervisor started engines that nobody else could find. They answered well, and then they were gone | The outside accepts an answer only if it can find two engines that noted it. After that, none in 3,540,000 |
-| A server went silent, with three healthy engines | 3 in 2,100,000 | A damaged supervisor closed the port, which all supervisors share, and nobody opened it again | The outside opens it before every start. After that, none in 1,440,000 |
+| Wrong reply | 1 in 700 wrecks | The reply was corrupted while it passed through the supervisor | Replies carry proofs from two engines, checked by the watchdog |
+| A visit counted twice | 3 in 60 test runs | A damaged supervisor lost the key of a request and made up a new one | Only the watchdog creates keys and seals |
+| State lost, engines healthy | 7 in 32,000 wrecks | A supervisor set a timeout on the listening socket, which all supervisors share, so no successor could wait for connections | The watchdog resets the socket options before every start |
+| Wrong reply with two valid proofs | 1 in 2.7 million requests | The supervisor corrupted a state before it computed the digest, and all engines loaded it | Only the engine that produced a state computes its digest |
+| Watchdog blocked forever | once | A child of a ruined supervisor kept a pipe open | Supervisors run in a process group that is killed as a whole |
+| State lost, engines healthy | 1 in 20,000 wrecks | A supervisor hit during discovery found no engines and began a new server | Only the watchdog decides whether to begin or to continue |
+| State lost on several servers at once | 7 in one run | The experiment exhausted the kernel's connection-tracking table, and the watchdog blamed the engines for the stall | Engines are given up quickly only if supervisors report them as unusable |
+| State lost, engines healthy | 17 in 720,000 aimed hits | A damaged supervisor replaced good engines with ones that were dead, unreachable or bound to end with it | Only the watchdog ends engines, guided by the histories they record |
+| Engines healthy but unreachable | 2 in 720,000 aimed hits | A forked child of a ruined supervisor hung before it became an engine, and held the connections to all three | A child stays in the supervisor's process group until it runs as an engine |
+| Engines several requests behind | 1 in 720,000 aimed hits | The supervisor worked with engines that only it could reach, and their progress was lost with it | A reply counts only if the watchdog finds two engines that recorded it |
+| No reply, engines healthy | 3 in 2,100,000 aimed hits | A damaged supervisor shut down the listening socket for all | The watchdog reopens or rebinds the port before every start |
 
-### How sure is this?
+One defect was in the experiment itself. The fault injector is part of the process it
+destroys, and a damaged one kept missing while it appeared to work. Its engine looked
+immortal, which flattered the unprotected servers. Each injector now fires only once.
 
-The last four rows come from a search aimed at the weakest spots: 100 flips in the
-supervisor's machine code, and 30 or 100 flips while it takes over. What it found is
-too rare to show up in the tables above.
+Voting alone also proved insufficient earlier in the project. In one test, 14 servers were
+lost in 7,500 wrecks. In 13 of these cases one engine failed and a second could not hand
+over its state, because latent damage was hiding in code that runs only during recovery.
+Periodic renewal removed this failure.
 
-After the last change the search ran again, with 1,440,000 trials, half on ARM and half
-on Intel. No server lost its memory, none went silent, and no wrong page went out. So if
-something is still wrong there, it happens less than once in 480,000 such hits, with 95%
-certainty.
+## 5. Cost
 
-That is a limit, not a proof. After each repair in those four rows, the next search
-found another kind of failure, until this one. There may be more in places where nobody
-has aimed yet.
+Encoding overhead, as ranges over five runs on a laptop that was also running other
+programs:
 
-### A mistake in the experiment
-
-One mistake was in the experiment itself. A gun is part of the process that it
-destroys, and a broken one kept missing while it seemed to work. Its engine looked
-immortal, and made unprotected servers look better than they are. Now every gun
-fires only once.
-
-## 5. What does protection cost?
-
-These numbers are speed measurements, so they vary. They are ranges over five
-runs on a laptop that was busy with other programs.
-
-| memory | slowdown | one repair pass over the whole server |
+| Encoding | Slowdown | One scrub pass over the arena |
 |---|---|---|
-| `plain` | 1x | nothing to repair |
+| `plain` | 1x | not applicable |
 | `secded` | 1.8x to 2.1x | about 0.5 µs |
 | `voted` | 1.4x to 2.1x | about 0.05 µs |
 | `mirrored` | 2.0x to 2.6x | about 0.8 µs |
 
-The check bits first covered 64 data bits, as in memory hardware, and that made
-`mirrored` 3.2x slower. This machine reads and writes 32 bits at a time, so each
-access checked data nobody had asked for. Matching the two sizes cost 0.25x more
-memory and removed roughly a third of the running time.
+Throughput with `mirrored` memory, one request after another, with the supervisor inside
+the calling program:
 
-Voting between processes costs far more than checking memory, because every
-request has to travel to the engines and back. On Linux on ARM:
+| Run by | ARM64, requests/s | ARM64, per request | x86-64, requests/s | x86-64, per request |
+|---|---|---|---|---|
+| The calling process | 191,143 | 5 µs | 186,934 | 5 µs |
+| One engine process | 26,650 | 38 µs | 21,176 | 47 µs |
+| Three engines and a vote | 13,385 | 75 µs | 12,623 | 79 µs |
 
-| mirrored memory, run by | requests/s | time per request |
-|---|---|---|
-| this process | 191143 | 5 µs |
-| one engine process | 26650 | 38 µs |
-| three that must agree | 13385 | 75 µs |
+Most of the cost is communication between processes. The cost of the second and third
+engine depends on the machine: in an earlier run on x86-64 the time went only from 41 µs
+to 42 µs, because the engines work in parallel.
 
-Most of that is the trip to another process. Asking three engines instead of one can
-double it, as here, or cost almost nothing: in one run on Intel it went from 41 µs to
-42 µs. The engines work at the same time, so it depends on the machine.
+The complete server, with an untrusted supervisor and a new TCP connection for each
+request, answers in about 0.45 ms on ARM64 and 0.3 ms on x86-64 while its processes are
+being wrecked.
 
-## What these results do not show
+## Threats to validity
 
-- The outside, a watchdog that holds the port and checks the proofs, is trusted and
-  was never hit. See [what is protected](PROTECTION.md).
-- Processes were wrecked one at a time, though damage could pile up. Losing the
-  supervisor and two engines together is covered by a test. Losing all three
-  engines loses the memory.
-- Hits are independent single-bit flips. Real radiation can flip neighbouring
-  bits together, which was not tested.
-- The twenty test requests are simple, and were chosen by the author.
+- The watchdog is trusted and was never hit. See
+  [the trusted computing base](FAULT_MODEL.md#trusted-computing-base).
+- Processes were wrecked one at a time. Losing the supervisor and two engines together is
+  covered by a test, not by an experiment.
+- Flips are independent. Bursts that affect neighbouring bits were not tested.
+- The workload is small, simple and chosen by the author.
+- The Linux experiments ran on shared virtual machines, so latencies include their noise.
