@@ -48,8 +48,8 @@ process was wrecked every 50 requests:
 
 | Server | What was wrecked | Wrecks | Wrong replies | Server lost |
 |---|---|---|---|---|
-| One engine, no protection | the engine | 1,000 | 1 | 997 times |
-| One engine with self-repairing memory | the engine | 1,000 | 0 | 992 times |
+| One engine, no protection | the engine | 1,000 | 35 | 996 times |
+| One engine with self-repairing memory | the engine | 1,000 | 1 | 995 times |
 | **Three engines and a supervisor** | any of the four | 20,000 | **0 in 1,000,000** | **0** |
 
 A new engine takes over in about 2 ms. Even two engines lost in the same request
@@ -95,10 +95,10 @@ To put a range of your own on the internet, see [the hosting guide](docs/HOSTING
 
 ## What this does not claim
 
-A watchdog of about 410 lines is trusted: it holds the port, starts the next
-supervisor and checks the proofs. It cannot be hit, and it is not protected. A
-damaged supervisor can still, very rarely, cost the server its memory:
-[17 times in 720,000 aimed hits](docs/RESULTS.md#still-open). Losing
+A watchdog of about 550 lines is trusted: it holds the port, starts the next
+supervisor, checks the proofs and ends old engines. It cannot be hit, and it is not protected. A
+damaged supervisor can still, very rarely, leave the server silent: it gave
+[no answer for ten seconds, 2 times in 1,020,000 aimed hits](docs/RESULTS.md#still-open). Losing
 all three engines at the same moment loses the server's memory. And all engines run
 the same program, so this protects against damage, not against bugs.
 [The full list of what is trusted](docs/PROTECTION.md).

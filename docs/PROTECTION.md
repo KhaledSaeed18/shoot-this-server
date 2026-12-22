@@ -88,31 +88,44 @@ passes through it. So it may carry things, but its word counts for nothing:
 - **It cannot make up an answer.** Every question is sealed, and each engine puts a
   proof on its reply that depends on the question, the reply and the engine. An
   answer counts only with proofs from two different engines.
+- **It cannot pass off another server as this one.** Every engine carries its history
+  as one number, made from all the questions it has answered. The outside knows which
+  questions it asked, so it knows the number. An engine that has forgotten something,
+  or began again, has another one, and its proofs do not fit.
 - **It cannot pass on a damaged state.** A state carries a fingerprint from the engine
   that made it, and a new engine refuses one that does not fit.
 - **It cannot count a visit twice.** Every question also has a key. If it is asked
   again, because the supervisor died before the answer got out, the engines know
   the key and repeat their answer without counting again.
 - **It cannot take the engines with it.** One flipped bit can turn an order into
-  another, and most orders go to all three engines at once. So none of those can end
-  an engine, freeze it or make it forget. The order to leave must spell out the name
-  of the one engine it is meant for.
+  another, and most orders go to all three engines at once. So no order can end an
+  engine, freeze it or make it forget.
+- **It cannot work with engines that only it can find.** Their answers would be right,
+  but everything they learned would be gone when it ends. So the outside looks for the
+  engines itself. It accepts an answer only if two that it finds have noted it.
+- **It cannot decide which engine goes.** It may start new engines, but they can be
+  useless: loaded with nothing, impossible to find, or bound to die with it. So only
+  the outside ends engines, and only between two supervisors, when it is clear who can
+  live alone. Each engine notes its history before every answer. The outside reads the
+  notes, and in each place it keeps a living engine whose history is right.
 - **It cannot throw the memory away.** One that was hit while it looked for the engines
   may believe that there are none. So it is told whether to begin a new server or to
   go on, and only the outside decides that, after looking for the engines itself.
 - **It cannot spoil anything for the next one.** All supervisors share the socket of
   the port, and settings stay on a socket, so the outside cleans it before every
-  start. A supervisor also ends together with any child it was just making.
+  start.
+- **It cannot leave a ruined copy behind.** A new engine begins as a copy of the
+  supervisor that starts it. If the copy hangs, it holds everything the supervisor
+  held. So it ends together with that one, until it runs as an engine of its own.
 
 So the outside has one dangerous power: it can start again with an empty memory. It
 does that when no engine is left, or when several supervisors in a row report that
 they can do nothing with the engines. If they fail in another way, for example
 because the whole computer stalls, it leaves the engines alone for a minute.
 
-**Known gap:** a damaged supervisor may still replace healthy engines, and in rare
-cases the memory is lost before it ends. Aimed at its weakest spots, that lost 17
-servers in 720,000 trials, and gave one wrong page. See
-[what is still open](RESULTS.md#still-open).
+One gap is known. In 1,020,000 hits aimed at the weakest spots, nothing was forgotten
+and no wrong page went out, but two servers
+[gave no answer for ten seconds](RESULTS.md#still-open).
 
 None of these rules was obvious from the start.
 [How each was found](RESULTS.md#what-went-wrong-on-the-way).
@@ -132,10 +145,11 @@ and the network, except for calls that come in.
 
 | Trusted part | Why it matters |
 |---|---|
-| The outside: about 410 lines that hold the port, start the next supervisor and check the proofs | If it dies, nobody starts anything |
+| The outside: about 550 lines that hold the port, start the next supervisor, check the proofs and end old engines | If it dies, nobody starts anything |
 | The operating system and the hardware | Out of reach for a normal program |
 
-The outside does not know what a right answer is, and never sees the state.
+The outside does not know what a right answer is, and never sees the state. It only
+knows which questions it asked.
 
 Three more limits:
 
