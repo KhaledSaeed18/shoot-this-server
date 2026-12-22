@@ -4,8 +4,8 @@ A claim about surviving damage is only as good as its list of exceptions. This
 is the list.
 
 There are two kinds of fire. A **shot** flips a few bits of the arena, the memory
-drawn on the page. A **wreck** flips thousands of bits anywhere in the process
-that runs it.
+drawn on the page. A **wreck** flips thousands of bits anywhere in one of the
+processes that run it.
 
 ## Can be shot
 
@@ -29,12 +29,13 @@ place where the program is safe.
 
 ## Can be wrecked
 
-An engine is a whole process: the interpreter, the arena, and everything the
-language and the system need to run them. A wreck picks random bits from every
-page that process uses, usually between one and a few megabytes:
+Four processes run the protected server: three engines, and the supervisor that
+compares them. Each is a whole process: its own code, and everything the language
+and the system need to run it. A wreck picks random bits from every page that
+process uses, usually between one and a few megabytes:
 
-- the stacks of both its threads, with every working value and return address
-- the heap, including the allocator's own records and the arena
+- the stacks of all its threads, with every working value and return address
+- the heap, including the allocator's own records and, in an engine, the arena
 - the writable data of the program and of every system library it uses
 - on Linux, the machine code and constants of the program and its libraries, while
   they run
@@ -43,19 +44,22 @@ macOS ends a process as soon as it runs a page of its own code that was changed,
 so there a wreck leaves code alone.
 
 Only pages in use count. Processes reserve large empty areas, and shots into those
-would do nothing except make the survivor look tough. The gun sits in the same
-process, so now and then it hits itself and stops early.
+would do nothing except make the survivor look tough.
+
+The gun sits in the same process, so now and then it hits itself and stops early.
+An engine with a broken gun would be safe from then on, and look immortal. So each
+gun fires only once: whoever survives a wreck is ended by the second.
 
 ## How an engine is replaced
 
 Every request goes to three engines. Each answers with its reply and a
 fingerprint of its whole state. The supervisor passes on what at least two agree
-on, then removes any engine that disagreed, gave up, died, or went silent.
+on, then replaces any engine that disagreed, gave up, died, or went silent.
 
-The supervisor remembers the fingerprint they agreed on. A new engine continues
-from the state that matches it, and **one** surviving engine is enough to supply
-that state. If a vote fails because two engines broke in the same request,
-everybody goes back to the state before that request and it is asked again.
+The supervisor notes the fingerprint they agreed on. A new engine continues from
+the state that matches it, and **one** surviving engine is enough to supply that
+state. If a vote fails because two engines broke in the same request, everybody
+goes back to the state before that request and it is asked again.
 
 Damage can also hide, in a place no request has needed yet. So a healthy engine
 is replaced every second too, each in its turn, and hidden damage goes with it.
@@ -70,32 +74,83 @@ second.
 Each engine keeps the `mirrored` memory. Plain memory would be smaller, but then
 one shot could damage two engines at once.
 
+## How the supervisor is replaced
+
+The supervisor keeps nothing worth saving. The engines hold the state, and they
+belong to nobody: they wait at an address where the next supervisor finds them. So
+a supervisor lives for one second and ends, and any damage goes with it. If it
+dies before that, the next one starts at once. If it hangs, it gets one second to
+answer a question, or five in all if nobody asks.
+
+A damaged supervisor that still works is the harder case, because everything
+passes through it. So it may carry things, but its word counts for nothing:
+
+- **It cannot make up an answer.** Every question is sealed, and each engine puts a
+  proof on its reply that depends on the question, the reply and the engine. An
+  answer counts only with proofs from two different engines.
+- **It cannot pass on a damaged state.** A state carries a fingerprint from the engine
+  that made it, and a new engine refuses one that does not fit.
+- **It cannot count a visit twice.** Every question also has a key. If it is asked
+  again, because the supervisor died before the answer got out, the engines know
+  the key and repeat their answer without counting again.
+- **It cannot take the engines with it.** One flipped bit can turn an order into
+  another, and most orders go to all three engines at once. So none of those can end
+  an engine, freeze it or make it forget. The order to leave must spell out the name
+  of the one engine it is meant for.
+- **It cannot throw the memory away.** One that was hit while it looked for the engines
+  may believe that there are none. So it is told whether to begin a new server or to
+  go on, and only the outside decides that, after looking for the engines itself.
+- **It cannot spoil anything for the next one.** All supervisors share the socket of
+  the port, and settings stay on a socket, so the outside cleans it before every
+  start. A supervisor also ends together with any child it was just making.
+
+So the outside has one dangerous power: it can start again with an empty memory. It
+does that when no engine is left, or when several supervisors in a row report that
+they can do nothing with the engines. If they fail in another way, for example
+because the whole computer stalls, it leaves the engines alone for a minute.
+
+**Known gap:** a damaged supervisor may still replace healthy engines, and in rare
+cases the memory is lost before it ends. Aimed at its weakest spots, that lost 17
+servers in 720,000 trials, and gave one wrong page. See
+[what is still open](RESULTS.md#still-open).
+
+None of these rules was obvious from the start.
+[How each was found](RESULTS.md#what-went-wrong-on-the-way).
+
 ## The cage
 
 Damaged machine code can ask the operating system for anything. So on Linux each
-engine first gives up everything except using memory and the files it already
-has open. Opening files, using the network, starting programs and signalling
-other processes are gone, and trying any of them ends the engine.
+engine first gives up everything except using memory, the files it already has
+open, and taking calls. Opening files, calling out, starting programs and
+signalling other processes are gone, and trying any of them ends the engine.
 
-## Cannot be hit yet
+The supervisor must still start engines, so its cage is wider. It gives up
+signalling and inspecting processes, removing and renaming files, closing the port,
+and the network, except for calls that come in.
+
+## Cannot be hit
 
 | Trusted part | Why it matters |
 |---|---|
-| The supervisor: about 550 lines that compare and replace engines | It decides which answer is right |
-| Process start, and the line each engine talks over | A new engine must load the right state; it is checked by fingerprint |
+| The outside: about 410 lines that hold the port, start the next supervisor and check the proofs | If it dies, nobody starts anything |
 | The operating system and the hardware | Out of reach for a normal program |
 
-Two more limits:
+The outside does not know what a right answer is, and never sees the state.
 
-- **Three engines at the same moment is too many.** The server is then lost, says
-  so, and starts again with an empty memory.
+Three more limits:
+
+- **Three engines at the same moment is too many.** The server then starts again
+  with an empty memory, and says so.
 - **All engines run the same program.** A bug in it would hit all three alike, and
   they would agree on the wrong answer. This protects against damage, not bugs.
+- **Proofs stop accidents, not attackers.** They are fingerprints, not secret
+  signatures. Random damage has no real chance of making one that fits. Somebody
+  who can choose which bits to flip could.
 
-So the honest claim today is: **any one of the three processes running this
-server, its machine code included, can be destroyed at any moment, and every bit
-of its arena can be hit; it repairs both. The supervisor is trusted and cannot be
-hit.**
+So the honest claim today is: **any one of the four processes running this server,
+its machine code included, can be destroyed at any moment, and every bit of its
+arena can be hit; it repairs both, except for the rare gap described above. Only a
+small watchdog and the operating system are trusted.**
 
 ## The live range
 
@@ -110,8 +165,9 @@ door that passes on a server's reply. The rules it follows:
 - **Visitors cannot put text on other people's screens.** Only the range's own
   requests are shown on the page.
 - **Fire is limited**, per visitor and in total. The limit matters: twice the fire
-  shortens the life of a protected arena about sixteen times. Only one engine can
+  shortens the life of a protected arena about sixteen times. Only one process can
   be wrecked per second.
 - **Both servers get the same treatment.** One shot covers the same area on each,
   so the protected one, which is 7.5 times bigger, takes 7.5 hits on average. A
-  wreck ruins one engine of each server; the unprotected one has only one.
+  wreck ruins one engine of each server; the unprotected one has only one. It has no
+  supervisor to wreck.
