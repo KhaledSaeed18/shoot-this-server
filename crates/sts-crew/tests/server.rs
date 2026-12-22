@@ -145,6 +145,42 @@ fn a_mad_supervisor_cannot_begin_a_new_server() {
     std::fs::remove_file(&program).unwrap();
 }
 
+/// A supervisor with a damaged folder name or clock can start engines that nobody else
+/// finds, and work with them. What only they know is gone when it ends, so nobody may
+/// ever see an answer that only they remember.
+#[test]
+fn engines_that_cannot_be_found_do_not_count() {
+    let hidden = std::env::temp_dir().join(format!("sts-hidden-{}", std::process::id()));
+    // These find the engines, but new ones go where the outside does not look.
+    let hide = "if [ -e HIDDEN ] && [ $1 = --sts-supervisor ]; then
+        if [ ! -d $3/h ]; then
+            mkdir $3/h && ln -s $3/*.line $3/*.gun $3/*.pid $3/*.note $3/agreed $3/h
+        fi
+        set -- $1 $2 $3/h $4 $5
+    fi";
+    let program = script("hiding", &hide.replace("HIDDEN", hidden.to_str().unwrap()));
+    let port = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut server = Server::start(&program, Mirrored::NAME, port).unwrap();
+    let mut golden = Golden::new();
+    golden.check(&mut server, "/visits");
+    std::fs::write(&hidden, "").unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // Long enough to replace every engine.
+            std::thread::sleep(Duration::from_secs(5));
+            std::fs::remove_file(&hidden).unwrap();
+        });
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(6) {
+            golden.check(&mut server, "/visits");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    let reports = server.reports();
+    assert!(!reports.iter().any(|r| matches!(r, Report::New)), "{reports:?}");
+    std::fs::remove_file(&program).unwrap();
+}
+
 #[test]
 fn supervisors_come_and_go_even_if_nobody_asks() {
     let mut server = server();

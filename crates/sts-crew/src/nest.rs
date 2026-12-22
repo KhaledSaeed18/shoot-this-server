@@ -9,11 +9,13 @@
 //!
 //! Names sort by age, so the last one in a place is the one that counts.
 
-use std::fs;
+use crate::serve::ENGINES;
+use std::fs::{self, File};
 use std::io::{
     self,
     ErrorKind::{ConnectionRefused, NotFound},
 };
+use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -76,6 +78,35 @@ fn look(folder: &Path, name: &str) -> Look {
     }
 }
 
+/// What the engines wrote down, for whoever must know it after every answer. The files
+/// stay open, because finding them takes much longer than reading them.
+#[derive(Default)]
+pub struct Notes(Vec<(usize, File)>);
+
+impl Notes {
+    /// Whether anybody can find engines with this history, in at least so many places.
+    pub fn confirm(&mut self, folder: &Path, history: u64, places: usize) -> bool {
+        if self.places(history) >= places {
+            return true;
+        }
+        // There may be new ones.
+        let engines = engines(folder).unwrap_or_default().into_iter();
+        let open = |name: String| File::open(file(folder, &name, "note")).ok();
+        self.0 = engines.filter_map(|(place, name)| Some((place, open(name)?))).collect();
+        self.places(history) >= places
+    }
+
+    fn places(&self, history: u64) -> usize {
+        let has_it = |note: &File| {
+            let mut noted = [0; 8];
+            note.read_exact_at(&mut noted, 0).is_ok() && u64::from_le_bytes(noted) == history
+        };
+        (0..ENGINES)
+            .filter(|p| self.0.iter().any(|(place, note)| place == p && has_it(note)))
+            .count()
+    }
+}
+
 /// Keeps one engine in each place, and ends all others. To stay it must be alive and
 /// have one of the `histories`; no other could be of any use. If there are several,
 /// the youngest stays. Returns false if certainly none is left.
@@ -95,12 +126,16 @@ pub fn sweep(folder: &Path, seen: &mut Vec<String>, histories: &[u64]) -> bool {
     let mut taken = Vec::new();
     for name in seen.iter().rev() {
         let place = engines.iter().find(|(_, other)| other == name).map(|(place, _)| place);
+        // No supervisor would look for it anywhere else.
+        let has_place = place.is_some_and(|&place| place < ENGINES);
         let alive = match look(folder, name) {
             Look::Unknown => {
                 left = true;
                 continue;
             }
-            Look::Alive(history) if histories.contains(&history) && !taken.contains(&place) => {
+            Look::Alive(history)
+                if has_place && histories.contains(&history) && !taken.contains(&place) =>
+            {
                 left = true;
                 taken.push(place);
                 continue;
@@ -188,6 +223,32 @@ mod tests {
         drop((line, second));
         assert!(!sweep(&folder, &mut seen, &[5, 6]));
         assert_eq!(names(&folder), [""; 0]);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn only_engines_that_can_be_found_confirm_a_history() {
+        let folder = create().unwrap();
+        let mut notes = Notes::default();
+        let write = |name: &str, history: u64| {
+            // Like an engine, which keeps its file open and writes over it.
+            let note = File::options().write(true).open(file(&folder, name, "note")).unwrap();
+            note.write_all_at(&history.to_le_bytes(), 0).unwrap();
+        };
+        let _lines = ["0-1", "1-1", "1-2", "2-1", "3-1"].map(|name| engine(&folder, name, 5));
+        assert!(notes.confirm(&folder, 5, 3));
+        assert!(!notes.confirm(&folder, 5, 4), "nobody looks in place 3");
+        write("1-1", 6);
+        write("1-2", 6);
+        assert!(!notes.confirm(&folder, 6, 2), "both are in the same place");
+        write("2-1", 6);
+        assert!(notes.confirm(&folder, 6, 2));
+        write("2-1", 7);
+        fs::rename(file(&folder, "1-1", "line"), folder.join("lost")).unwrap();
+        write("1-1", 7);
+        assert!(!Notes::default().confirm(&folder, 7, 2), "one cannot be found");
+        assert!(sweep(&folder, &mut Vec::new(), &[5, 6, 7]));
+        assert_eq!(names(&folder), ["0-1", "1-2", "2-1"]);
         fs::remove_dir_all(&folder).unwrap();
     }
 

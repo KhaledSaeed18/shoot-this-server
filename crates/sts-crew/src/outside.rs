@@ -3,8 +3,8 @@
 //! do not vouch for. It also ends the engines that are no longer needed. It does not
 //! know what a right answer is, only which questions were asked.
 
-use crate::nest;
-use crate::proof::{check, seal};
+use crate::nest::{self, Notes};
+use crate::proof::{NEEDED, check, seal};
 use crate::serve::{BEGIN, DONE, ENGINES, GO_ON, LIFE, LOST, READY, SUPERVISOR, is_silence};
 use crate::shooter::{self, Shooter};
 use crate::state::after;
@@ -107,6 +107,7 @@ struct Past {
     before: Vec<u64>,
     /// The seal of the last question, unless it was answered.
     asked: Option<u64>,
+    notes: Notes,
 }
 
 impl Past {
@@ -134,9 +135,17 @@ impl Past {
         self.before.iter().copied().chain(self.answered()).collect()
     }
 
-    /// The answer to the last question, if two engines with the right past vouch for it.
-    fn accept(&mut self, sent: &[u8]) -> Option<Vec<u8>> {
+    /// The answer to the last question, if two engines with the right past vouch for it,
+    /// and if `lasting` says that this past will not be forgotten.
+    fn accept(
+        &mut self,
+        sent: &[u8],
+        lasting: impl FnOnce(&mut Notes, u64) -> bool,
+    ) -> Option<Vec<u8>> {
         let (history, answer) = self.answered().find_map(|h| Some((h, check(h, sent)?)))?;
+        if !lasting(&mut self.notes, history) {
+            return None;
+        }
         (self.before, self.asked) = (vec![history], None);
         Some(answer)
     }
@@ -263,7 +272,9 @@ impl Server {
 
     /// The answer to the last question, if what came back can be trusted.
     pub fn accept(&mut self, sent: &[u8]) -> Option<Vec<u8>> {
-        lock(&self.past).accept(sent)
+        // A damaged supervisor may work with engines that nobody else can find. What
+        // only they know is gone when it ends.
+        lock(&self.past).accept(sent, |notes, history| notes.confirm(&self.folder, history, NEEDED))
     }
 
     /// What happened since the last call.
@@ -360,8 +371,14 @@ impl Keeper {
             }
             // The supervisor cannot end anything itself, so this is where engines that
             // were replaced go.
-            let good = if hopeless || new { Vec::new() } else { lock(&self.past).possible() };
-            let any_left = nest::sweep(&self.folder, &mut seen, &good);
+            let any_left = {
+                // Locked until they are gone. The last answer may still be on its way,
+                // and must not be accepted while the engines that remember it go.
+                let mut past = lock(&self.past);
+                past.notes = Notes::default();
+                let good = if hopeless || new { Vec::new() } else { past.possible() };
+                nest::sweep(&self.folder, &mut seen, &good)
+            };
             if (hopeless || !any_left) && !new {
                 new = true;
                 let _ = self.say.send(Report::New);
@@ -493,20 +510,24 @@ mod tests {
         let mut past = Past::default();
         let start = past.begin();
         assert_eq!(past.possible(), [start]);
-        assert_eq!(past.accept(&by(start)), None, "nothing was asked");
+        assert_eq!(past.accept(&by(start), |_, _| true), None, "nothing was asked");
         past.ask(7);
         for wrong in [start, after(start, 8), after(start + 1, 7), after(after(start, 7), 7)] {
-            assert_eq!(past.accept(&by(wrong)), None);
+            assert_eq!(past.accept(&by(wrong), |_, _| true), None);
         }
+        assert_eq!(past.accept(&by(after(start, 7)), |_, _| false), None, "soon forgotten");
         assert_eq!(past.possible(), [start, after(start, 7)]);
-        assert_eq!(past.accept(&by(after(start, 7))).as_deref(), Some(ANSWER));
+        assert_eq!(past.accept(&by(after(start, 7)), |_, _| true).as_deref(), Some(ANSWER));
         assert_eq!(past.possible(), [after(start, 7)]);
         // Never answered, so it may have counted or not.
         past.ask(8);
         past.ask(9);
         let skipped = after(after(start, 7), 9);
         assert!(past.possible().contains(&skipped));
-        assert_eq!(past.accept(&by(after(after(after(start, 7), 8), 9))).as_deref(), Some(ANSWER));
+        assert_eq!(
+            past.accept(&by(after(after(after(start, 7), 8), 9)), |_, _| true).as_deref(),
+            Some(ANSWER)
+        );
         assert!(!past.possible().contains(&skipped));
         for seal in 0..100 {
             past.ask(seal);
