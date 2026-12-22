@@ -37,3 +37,20 @@ place where the program is safe.
 So the honest claim today is: **every byte of this program's memory can be hit,
 and it repairs itself; the interpreter is trusted and cannot be hit.** It is not
 "the server process survives random flips".
+
+## The live range
+
+The page adds more trusted parts: the process that fires the shots, and a front
+door that passes on a server's reply. The rules it follows:
+
+- **Visitors choose when to shoot, never where.** A random address is noise; a
+  chosen one is an attack.
+- **Wrong replies are blocked, not corrected.** Each server has a copy that is
+  never shot, and a reply goes out only if it matches. Blocked replies are
+  reported as blocked, because quietly fixing them would be cheating.
+- **Visitors cannot put text on other people's screens.** Only the range's own
+  requests are shown on the page.
+- **Fire is limited**, per visitor and in total. The limit matters: twice the fire
+  shortens the protected server's life about sixteen times.
+- **One shot covers the same area on both servers**, so the protected one, which
+  is 2.5 times bigger, takes 2.5 hits on average.

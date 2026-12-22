@@ -118,6 +118,10 @@ impl Memory for Mirrored {
         bit.checked_sub(self.data[0].len() * 32).map_or(bit / 8, |bit| bit / 8 * 4)
     }
 
+    fn is_check(&self, bit: usize) -> bool {
+        bit % self.bits_per_copy() >= self.data[0].len() * 32
+    }
+
     fn raw(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.raw_bits() / 8);
         for (data, check) in self.data.iter().zip(&self.check) {

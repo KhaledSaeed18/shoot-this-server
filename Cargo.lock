@@ -12,3 +12,10 @@ version = "0.1.0"
 dependencies = [
  "sts-core",
 ]
+
+[[package]]
+name = "sts-live"
+version = "0.1.0"
+dependencies = [
+ "sts-core",
+]

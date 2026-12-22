@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shoot this server</title>
+<meta name="description" content="Flip random bits in the memory of two live web servers. One of them repairs itself.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23224a86'/%3E%3Ccircle cx='8' cy='8' r='4' fill='%23f0422a'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --wall: #b4c3c4;
+    --sheet: #f8faf8;
+    --ink: #224a86;
+    --text: #14222e;
+    --hole: #f0422a;
+    --patch: #f4b81f;
+    --narrow: "DIN Condensed", "Bahnschrift SemiCondensed", "Roboto Condensed", "Arial Narrow", sans-serif;
+    --plain: "Avenir Next", "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    background: var(--wall);
+    color: var(--text);
+    font: 500 1.0625rem/1.5 var(--plain);
+    padding: clamp(1rem, 3vw, 2.5rem) clamp(1rem, 4vw, 3.5rem) 8rem;
+  }
+  main { max-width: 76rem; margin: 0 auto; }
+  header { display: flex; flex-wrap: wrap; align-items: end; gap: 1rem 2.75rem; }
+  h1 {
+    font: 700 clamp(3.25rem, 8vw, 6rem)/.86 var(--narrow);
+    letter-spacing: -.015em;
+  }
+  .lede { flex: 1 1 22rem; max-width: 34rem; font-size: 1.125rem; text-wrap: pretty; }
+
+  .lanes {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: clamp(1.25rem, 3vw, 2.75rem);
+    margin-top: 1.9rem;
+    align-items: start;
+  }
+  .lane h2 { font: 700 2.125rem/1 var(--narrow); }
+  .state { min-height: 3.2em; margin-top: .4rem; text-wrap: pretty; }
+  .sheet { background: var(--sheet); padding: 3.5%; margin-top: .75rem; }
+  .sheet canvas { display: block; width: 100%; touch-action: manipulation; }
+  .lane[data-health="stopped"] .sheet { background: #d5dcdb; }
+  .lane[data-health="stopped"] canvas { opacity: .45; }
+
+  .reply { background: var(--sheet); margin-top: .75rem; padding: .9rem 1.1rem 1.1rem; }
+  .reply p { font-size: .9375rem; }
+  pre {
+    margin-top: .5rem;
+    height: 15.5rem;
+    overflow: hidden;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font: .8125rem/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  mark { background: var(--hole); color: #fff; }
+
+  .trigger {
+    position: fixed;
+    inset: auto 0 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: .75rem 1.25rem;
+    padding: .9rem 1rem calc(.9rem + env(safe-area-inset-bottom));
+    background: var(--text);
+    color: #fff;
+  }
+  button {
+    border: 0;
+    border-radius: 3px;
+    padding: .5rem 1.5rem .4rem;
+    font: 700 1.875rem/1.1 var(--narrow);
+    color: #fff;
+    background: #c92a14;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  button.many { background: transparent; box-shadow: inset 0 0 0 2px #7d929f; }
+  button:hover { background: #a91f0c; }
+  button.many:hover { background: #24394a; }
+  button:active { transform: translateY(2px); }
+  :focus-visible { outline: 3px solid var(--patch); outline-offset: 3px; }
+  #tally { min-width: 15rem; font-size: 1rem; font-variant-numeric: tabular-nums; }
+
+  .key { display: flex; flex-wrap: wrap; gap: .3rem 1.4rem; padding: 0; margin-top: 2.25rem; list-style: none; }
+  .key li { display: flex; align-items: center; gap: .5rem; }
+  .key i { width: .95rem; height: .95rem; }
+  .key .hole { border-radius: 50%; background: var(--hole); }
+  #under { min-height: 1.5em; margin-top: .6rem; }
+
+  .notes { max-width: 40rem; margin-top: 2.75rem; }
+  .notes h2 { font: 700 1.875rem/1.1 var(--narrow); margin-top: 1.9rem; }
+  .notes p { margin-top: .5rem; }
+  a { color: inherit; text-underline-offset: .15em; }
+  code { font: .9em ui-monospace, "SF Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+
+  @media (max-width: 46rem) {
+    .lanes { grid-template-columns: minmax(0, 1fr); }
+    .state { min-height: 0; }
+    #tally { min-width: 0; width: 100%; text-align: center; }
+  }
+</style>
+
+<main>
+  <header>
+    <h1>Shoot this server</h1>
+    <p class="lede">Two small web servers are running in the memory drawn below. Every shot flips
+      random bits in it. Only one of them can repair itself.</p>
+  </header>
+
+  <div class="lanes">
+    <section class="lane" id="unprotected" aria-labelledby="t1">
+      <h2 id="t1">No protection</h2>
+      <p class="state" role="status">Connecting to the range.</p>
+      <div class="sheet"><canvas role="img" aria-label="Memory map of the unprotected server"></canvas></div>
+      <div class="reply"><p>What it answers right now</p><pre></pre></div>
+    </section>
+    <section class="lane" id="protected" aria-labelledby="t2">
+      <h2 id="t2">Repairs itself</h2>
+      <p class="state" role="status">Connecting to the range.</p>
+      <div class="sheet"><canvas role="img" aria-label="Memory map of the self-repairing server"></canvas></div>
+      <div class="reply"><p>What it answers right now</p><pre></pre></div>
+    </section>
+  </div>
+
+  <ul class="key" id="key"></ul>
+  <p id="under">Point at a square, or tap it, to see what is stored there.</p>
+
+  <div class="notes">
+    <h2>Why is the protected one bigger?</h2>
+    <p>It keeps two copies of everything, and each copy has extra check bits that show when it is
+      damaged. That makes it 2.5 times the size, so each shot hits it 2.5 times on average.</p>
+    <h2>Is it unbreakable?</h2>
+    <p>No. Four hits on the same few bytes, before a repair pass comes round 20 milliseconds later,
+      can stop it. The program that runs both servers is also out of your reach: you can hit
+      everything the servers store, but not the engine underneath.</p>
+    <h2>Can I ask it something myself?</h2>
+    <p>Yes. Open <a href="protected/visits">the protected visit counter</a> or
+      <a href="unprotected/visits">the unprotected one</a>. A damaged page is blocked before it
+      reaches you.</p>
+    <p>The code, the experiments and the full list of what is not protected are
+      <a href="https://github.com/KhaledSaeed18/shoot-this-server">on GitHub</a>.</p>
+  </div>
+</main>
+
+<div class="trigger">
+  <button id="one">Shoot</button>
+  <button id="many" class="many">Shoot 25 times</button>
+  <span id="tally" role="status"></span>
+</div>
+
+<script>
+'use strict';
+const COLUMNS = 64;
+const MARGIN = 1;   // squares left free around the map, so edge hits are not cut off
+const REGIONS = {
+  code:    ['Instructions', '#224a86'],
+  text:    ['Page text', '#5a86c4'],
+  cpu:     ['Registers', '#0f7a6c'],
+  state:   ['Visit counter', '#7a4fa3'],
+  request: ['Current request', '#8a97a0'],
+  stack:   ['Stack', '#3f6b2f'],
+  check:   ['Check bits', '#b9c3c9'],
+  padding: ['Unused', '#dfe5e6'],
+};
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+const number = new Intl.NumberFormat('en');
+const count = (n, one, many) => `${number.format(n)} ${n === 1 ? one : many}`;
+
+class Lane {
+  constructor(id) {
+    this.root = document.getElementById(id);
+    this.canvas = this.root.querySelector('canvas');
+    this.state = this.root.querySelector('.state');
+    this.pre = this.root.querySelector('pre');
+    this.repairs = id === 'protected';
+    this.marks = new Map();     // byte -> time it was hit or repaired
+    this.damaged = new Set();
+    this.ready = false;
+    new ResizeObserver(() => this.resize()).observe(this.canvas.parentElement);
+    for (const type of ['pointermove', 'pointerdown']) this.canvas.addEventListener(type, (e) => this.point(e));
+  }
+
+  start(side) {
+    this.bytes = side.bytes;
+    this.kinds = side.layout.flatMap(([kind, n]) => Array(n).fill(kind));
+    // Leave a gap wherever data turns into check bits or back.
+    this.places = [];
+    let row = 0, column = 0;
+    this.kinds.forEach((kind, i) => {
+      const previous = this.kinds[i - 1];
+      if (i && (kind === 'check') !== (previous === 'check')) {
+        row += (column ? 1 : 0) + (kind === 'check' ? .5 : 1.5);
+        column = 0;
+      }
+      this.places.push([column, row]);
+      if (++column === COLUMNS) { column = 0; row++; }
+    });
+    this.rows = row + (column ? 1 : 0);
+    this.marks.clear();
+    this.ready = true;
+    this.show(side);
+    this.resize();
+  }
+
+  update(side) {
+    for (const [i, value] of side.changes) this.bytes[i] = value;
+    const now = performance.now();
+    const damaged = new Set(side.damaged);
+    // A byte that was hit or damaged, and is fine now, has been repaired. Without
+    // protection it was only overwritten by luck, so just the hit is shown.
+    if (side.replaced) this.marks.clear();
+    else for (const i of this.repairs ? [...side.hit, ...this.damaged] : side.hit) {
+      if (!damaged.has(i)) this.marks.set(i, now);
+    }
+    this.show(side);
+    this.draw();
+  }
+
+  show(side) {
+    this.damaged = new Set(side.damaged);
+    this.root.dataset.health = side.health;
+    this.state.textContent = this.sentence(side);
+    if (side.shown) this.shown = side.shown;
+    this.reply(side.health);
+  }
+
+  sentence(s) {
+    const times = s.broken ? ` It has broken ${s.broken === 1 ? 'once' : `${number.format(s.broken)} times`} so far.` : '';
+    if (s.health === 'stopped') return `Down. ${s.cause} A fresh copy takes over in a few seconds.${times}`;
+    if (s.health === 'lying') return `Sending wrong pages, and it does not know.${times}`;
+    if (this.repairs) {
+      const hits = s.hits ? ` It has taken ${count(s.hits, 'hit', 'hits')} and has no damage left.` : '';
+      return `Working.${hits}${times || (s.hits ? ' It has never broken.' : ' Nobody has hit it yet.')}`;
+    }
+    const harm = s.damaged.length
+      ? `Still working, with ${count(s.damaged.length, 'damaged byte', 'damaged bytes')} it does not know about.`
+      : 'Working, and not damaged yet.';
+    return harm + times;
+  }
+
+  reply(health) {
+    const { reply, expected } = this.shown;
+    if (health === 'stopped' && !reply) return this.pre.replaceChildren('No answer.');
+    const out = [];
+    let run = '', wrong = false;
+    const flush = () => {
+      if (!run) return;
+      if (wrong) { const m = document.createElement('mark'); m.textContent = run; out.push(m); }
+      else out.push(run);
+      run = '';
+    };
+    for (let i = 0; i < reply.length; i++) {
+      const bad = expected !== null && reply[i] !== expected[i];
+      if (bad !== wrong) { flush(); wrong = bad; }
+      const c = reply[i];
+      run += c === '\r' ? '' : c === '\n' ? '\n' : c < ' ' || (c >= '\x7f' && c <= '\x9f') ? '\u00b7' : c;
+    }
+    flush();
+    this.pre.replaceChildren(...out);
+  }
+
+  resize() {
+    if (!this.ready) return;
+    const width = this.canvas.clientWidth;
+    this.cell = width / (COLUMNS + 2 * MARGIN);
+    const scale = Math.min(devicePixelRatio || 1, 3);
+    const height = (this.rows + 2 * MARGIN) * this.cell;
+    this.canvas.style.height = `${height}px`;
+    this.canvas.width = Math.round(width * scale);
+    this.canvas.height = Math.round(height * scale);
+    this.scale = scale;
+    this.draw();
+  }
+
+  draw() {
+    if (!this.ready || !this.cell) return;
+    const g = this.canvas.getContext('2d');
+    const { cell } = this;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    const inset = MARGIN * cell * this.scale;
+    g.setTransform(this.scale, 0, 0, this.scale, inset, inset);
+    for (let i = 0; i < this.bytes.length; i++) {
+      const [x, y] = this.places[i];
+      // More ones in the byte, more ink.
+      let ones = 0;
+      for (let b = this.bytes[i]; b; b &= b - 1) ones++;
+      g.globalAlpha = .16 + ones * .12;
+      g.fillStyle = REGIONS[this.kinds[i]][1];
+      g.fillRect(x * cell, y * cell, cell - .75, cell - .75);
+    }
+    g.globalAlpha = 1;
+    const now = performance.now(), life = 1400;
+    for (const [i, time] of this.marks) {
+      const age = (now - time) / life;
+      if (age >= (this.repairs ? 1 : .25)) { this.marks.delete(i); continue; }
+      const [x, y] = this.places[i];
+      const size = cell * 2.1, middle = cell / 2;
+      g.globalAlpha = still.matches ? 1 : Math.min(1, 2.5 * (1 - age));
+      if (!this.repairs || (age < .12 && !still.matches)) {
+        g.fillStyle = '#f0422a';
+        g.beginPath();
+        g.arc(x * cell + middle, y * cell + middle, cell * 1.15, 0, 7);
+        g.fill();
+      } else {
+        g.fillStyle = '#f4b81f';
+        g.fillRect(x * cell + middle - size / 2, y * cell + middle - size / 2, size, size);
+      }
+    }
+    g.globalAlpha = 1;
+    for (const i of this.damaged) {
+      const [x, y] = this.places[i];
+      g.fillStyle = '#f0422a';
+      g.beginPath();
+      g.arc(x * cell + cell / 2, y * cell + cell / 2, cell * .95, 0, 7);
+      g.fill();
+      g.fillStyle = '#14222e';
+      g.beginPath();
+      g.arc(x * cell + cell / 2, y * cell + cell / 2, cell * .42, 0, 7);
+      g.fill();
+    }
+    if (this.marks.size && !this.frame) {
+      this.frame = requestAnimationFrame(() => { this.frame = 0; this.draw(); });
+    }
+  }
+
+  point(e) {
+    if (!this.ready) return;
+    const box = this.canvas.getBoundingClientRect();
+    const x = Math.floor((e.clientX - box.left) / this.cell) - MARGIN;
+    const y = (e.clientY - box.top) / this.cell - MARGIN;
+    const i = this.places.findIndex(([px, py]) => px === x && y >= py && y < py + 1);
+    if (i < 0) return;
+    const value = this.bytes[i];
+    const letter = value > 32 && value < 127 ? `, the character ${String.fromCharCode(value)}` : '';
+    const hurt = this.damaged.has(i) ? ' It is damaged.' : '';
+    document.getElementById('under').textContent =
+      `${REGIONS[this.kinds[i]][0]}: byte ${i} holds ${value}${letter}.${hurt}`;
+  }
+}
+
+const lanes = [new Lane('unprotected'), new Lane('protected')];
+const tally = document.getElementById('tally');
+let notice = 0;
+let version = null;
+
+function say(shots, watching) {
+  if (performance.now() < notice) return;
+  tally.textContent = `${count(shots, 'shot', 'shots')} fired, ${count(watching, 'person', 'people')} here`;
+}
+
+function connect() {
+  const source = new EventSource('events');
+  source.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.start) {
+      // The server was updated while this page was open.
+      if (version !== null && version !== m.page) return location.reload();
+      version = m.page;
+    }
+    if (m.start) m.start.forEach((side, i) => lanes[i].start(side));
+    else m.now.forEach((side, i) => lanes[i].update(side));
+    say(m.shots, m.watching);
+  };
+  source.onerror = () => {
+    notice = 0;
+    tally.textContent = 'Lost the connection. Trying again.';
+    if (source.readyState === EventSource.CLOSED) setTimeout(connect, 3000);
+  };
+}
+
+async function shoot(n) {
+  try {
+    const response = await fetch(`shoot?n=${n}`, { method: 'POST' });
+    if (response.status === 429) {
+      notice = performance.now() + 1500;
+      tally.textContent = 'Reloading. Wait a second.';
+    }
+  } catch {
+    tally.textContent = 'That shot did not reach the server.';
+  }
+}
+document.getElementById('one').onclick = () => shoot(1);
+document.getElementById('many').onclick = () => shoot(25);
+
+document.getElementById('key').append(...[
+  ...Object.entries(REGIONS).filter(([k]) => k !== 'padding').map(([, [name, colour]]) => [name, colour]),
+  ['Damage', null], ['Just repaired', '#f4b81f'],
+].map(([name, colour]) => {
+  const li = document.createElement('li'), swatch = document.createElement('i');
+  if (colour) swatch.style.background = colour; else swatch.className = 'hole';
+  li.append(swatch, name);
+  return li;
+}));
+connect();
+</script>
+</html>

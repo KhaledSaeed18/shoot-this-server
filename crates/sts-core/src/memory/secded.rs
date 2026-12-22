@@ -90,6 +90,10 @@ impl Memory for Secded {
         bit.checked_sub(self.data.len() * 32).map_or(bit / 8, |bit| bit / 8 * 4)
     }
 
+    fn is_check(&self, bit: usize) -> bool {
+        bit >= self.data.len() * 32
+    }
+
     fn raw(&self) -> Vec<u8> {
         let data = self.data.iter().flat_map(|w| w.to_le_bytes());
         data.chain(self.check.iter().copied()).collect()

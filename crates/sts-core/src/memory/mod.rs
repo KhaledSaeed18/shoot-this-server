@@ -37,7 +37,7 @@ impl fmt::Display for Trap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Trap::BadAddress(a) => write!(f, "touched address {a:#x}, outside its memory"),
-            Trap::Misaligned(a) => write!(f, "misaligned access at {a:#x}"),
+            Trap::Misaligned(a) => write!(f, "read or wrote across a word boundary at {a:#x}"),
             Trap::IllegalInstruction(op) => write!(f, "met illegal instruction {op:#04x}"),
             Trap::DivideByZero => write!(f, "divided by zero"),
             Trap::Halted => write!(f, "halted itself"),
@@ -95,6 +95,11 @@ pub trait Memory: Clone + Send + Sync {
 
     /// The program address whose protection stored bit `bit` belongs to.
     fn locate(&self, bit: usize) -> usize;
+
+    /// Whether stored bit `bit` is a check bit rather than data.
+    fn is_check(&self, _bit: usize) -> bool {
+        false
+    }
 
     /// Every stored byte, in the order [`Memory::flip`] counts them.
     fn raw(&self) -> Vec<u8>;
