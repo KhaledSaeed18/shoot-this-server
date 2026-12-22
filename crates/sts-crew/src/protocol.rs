@@ -12,12 +12,9 @@ pub const LOAD: u8 = 2;
 pub const STATE: u8 = 3;
 pub const BEFORE: u8 = 4;
 
-/// Leave. The body is the engine's own name. No answer.
-pub const LEAVE: u8 = 5;
-
-/// Whether these orders are all that a supervisor can give without a name. One flipped
-/// bit can turn an order into another, and most go to all engines at once. So none of
-/// them can harm an engine that has a state.
+/// Whether a supervisor can give this order. One flipped bit can turn an order into
+/// another, and most go to all engines at once. So none of them can harm an engine that
+/// has a state. Not even leaving is among them: only the outside ends engines.
 pub fn is_harmless(kind: u8) -> bool {
     matches!(kind, ASK | LOAD | STATE | BEFORE)
 }

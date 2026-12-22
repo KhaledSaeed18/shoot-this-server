@@ -11,8 +11,8 @@
 //!   trusted. Only the engines can be hit.
 //! - [`Server`]: the supervisor is a process of its own and can be hit too. It
 //!   keeps nothing that cannot be found again. Only the caller must be trusted:
-//!   it starts another supervisor when one dies, and accepts an answer only if
-//!   two engines vouch for it.
+//!   it starts another supervisor when one dies, accepts an answer only if two
+//!   engines vouch for it, and ends the engines that are no longer needed.
 //!
 //! [`Shooter`] does the damage, through a line of its own into each process.
 
@@ -27,7 +27,6 @@ mod state;
 mod supervisor;
 
 pub use outside::{Gone, Report, Server};
-pub use proof::{check, seal};
 pub use shooter::{Shooter, Target};
 pub use sts_gun::Part;
 pub use supervisor::{Cause, Crew, Launcher, Lost, Replaced};
@@ -39,7 +38,9 @@ pub fn run_if_asked() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
         [engine::ENGINE, memory, place, pid_file] => engine::run(memory, place, pid_file.as_ref()),
-        [serve::SUPERVISOR, memory, folder, task] => serve::run(memory, folder.as_ref(), task),
+        [serve::SUPERVISOR, memory, folder, task, number] => {
+            serve::run(memory, folder.as_ref(), task, number)
+        }
         _ => return,
     };
     std::process::exit(i32::from(result.is_err()));

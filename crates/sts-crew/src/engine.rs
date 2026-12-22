@@ -6,10 +6,11 @@
 
 use crate::proof::{proof, seal};
 use crate::protocol::{self, Message};
-use crate::state::{State, fingerprint};
+use crate::state::{State, after, fingerprint};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::sync::Arc;
@@ -51,11 +52,10 @@ fn run_with<M: Memory>(place: usize, pid_file: &Path) -> io::Result<()> {
     let (ready, started) = channel();
     let (pass_on, jobs) = channel();
     let orders = pass_on.clone();
-    let name = pid_file.file_stem().unwrap_or_default().to_owned();
+    let note = File::create(pid_file.with_extension("note"))?;
+    // Room for it now, so that it fits even if the disk is full by then.
+    note.write_all_at(&0u64.to_le_bytes(), 0)?;
     listen(line, ready.clone(), move |order, back| {
-        if order.kind == protocol::LEAVE && order.body == name.as_encoded_bytes() {
-            std::process::exit(0);
-        }
         !protocol::is_harmless(order.kind) || orders.send((order, back)).is_ok()
     });
     let hits = take_hits(gun, move |order, back| pass_on.send((order, back)).is_ok());
@@ -66,7 +66,7 @@ fn run_with<M: Memory>(place: usize, pid_file: &Path) -> io::Result<()> {
         started.recv().map_err(io::Error::other)?;
     }
     sts_gun::cage()?;
-    work::<M>(place, &jobs);
+    work::<M>(place, &jobs, &note);
     Ok(())
 }
 
@@ -124,16 +124,25 @@ fn fire(gun: &Gun, order: &Message) {
     }
 }
 
-struct Worker<M> {
+struct Worker<'a, M> {
     place: usize,
     memory: M,
     /// Encoded [`State`]s now and before the last question, in case it must be
     /// taken back.
     now: Vec<u8>,
     before: Vec<u8>,
+    /// Of the state now.
+    history: u64,
+    note: &'a File,
 }
 
-fn work<M: Memory>(place: usize, jobs: &Receiver<Job>) {
+/// Where the outside can read it, to know which engines are worth keeping. Nobody else
+/// has to be trusted for that.
+fn write_down(note: &File, history: u64) {
+    let _ = note.write_all_at(&history.to_le_bytes(), 0);
+}
+
+fn work<M: Memory>(place: usize, jobs: &Receiver<Job>, note: &File) {
     let mut worker: Option<Worker<M>> = None;
     while let Ok((order, back)) = jobs.recv_timeout(ABANDONED) {
         let body = match (order.kind, &mut worker) {
@@ -142,7 +151,9 @@ fn work<M: Memory>(place: usize, jobs: &Receiver<Job>) {
                 if let Some(state) = State::decode(&order.body) {
                     let memory = M::from_image(&state.image);
                     let (now, before) = (order.body.clone(), order.body);
-                    worker = Some(Worker { place, memory, now, before });
+                    write_down(note, state.history);
+                    let history = state.history;
+                    worker = Some(Worker { place, memory, now, before, history, note });
                 }
                 worker.as_ref().map_or(Vec::new(), |w| w.fingerprint().to_vec())
             }
@@ -169,7 +180,7 @@ fn work<M: Memory>(place: usize, jobs: &Receiver<Job>) {
     }
 }
 
-impl<M: Memory> Worker<M> {
+impl<M: Memory> Worker<'_, M> {
     /// Serves one request, repairs the arena, and reports the outcome together
     /// with a fingerprint of the state it left behind.
     fn answer(&mut self, body: &[u8]) -> Vec<u8> {
@@ -177,33 +188,36 @@ impl<M: Memory> Worker<M> {
         let (given, request) = rest.split_first_chunk().unwrap_or((&[0; 8], &[]));
         let (key, given) = (u64::from_le_bytes(*key), u64::from_le_bytes(*given));
         if seal(key, request) != given {
-            return self.report(protocol::REFUSED, given, b"");
+            return self.report(protocol::REFUSED, b"");
         }
         if key != 0
             && let Some(state) = State::decode(&self.now)
             && state.seal == given
         {
-            return self.report(protocol::REPLIED, given, &state.answer);
+            return self.report(protocol::REPLIED, &state.answer);
         }
         let outcome = serve(&mut self.memory, request);
         let image = self.memory.scrub().and_then(|()| self.memory.image());
         match (outcome, image) {
             (Outcome::Reply(answer), Ok(image)) => {
-                let state = State { seal: if key == 0 { 0 } else { given }, answer, image };
+                let history = after(self.history, given);
+                let seal = if key == 0 { 0 } else { given };
+                let state = State { history, seal, answer, image };
                 self.before = std::mem::replace(&mut self.now, state.encode());
-                self.report(protocol::REPLIED, given, &state.answer)
+                self.history = history;
+                // Before anybody hears the answer.
+                write_down(self.note, history);
+                self.report(protocol::REPLIED, &state.answer)
             }
-            (Outcome::Hang, _) => {
-                self.report(protocol::CRASHED, given, b"got stuck in an endless loop")
-            }
+            (Outcome::Hang, _) => self.report(protocol::CRASHED, b"got stuck in an endless loop"),
             (Outcome::Crash(trap), _) | (_, Err(trap)) => {
-                self.report(protocol::CRASHED, given, trap.to_string().as_bytes())
+                self.report(protocol::CRASHED, trap.to_string().as_bytes())
             }
         }
     }
 
-    fn report(&self, status: u8, seal: u64, text: &[u8]) -> Vec<u8> {
-        let proof = proof(self.place, seal, text).to_le_bytes();
+    fn report(&self, status: u8, text: &[u8]) -> Vec<u8> {
+        let proof = proof(self.place, self.history, text).to_le_bytes();
         [&[status], self.fingerprint().as_slice(), text, &proof].concat()
     }
 

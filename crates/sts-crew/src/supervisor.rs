@@ -63,6 +63,7 @@ impl Engine {
     fn start(
         launcher: &Launcher,
         folder: &Path,
+        owner: bool,
         place: usize,
         state: &[u8],
         agreed: u64,
@@ -80,8 +81,9 @@ impl Engine {
             let end = engine.child.as_mut().and_then(|c| c.try_wait().ok()?);
             Err(io::Error::other(format!("a new engine did not start: {what}, {end:?}")))
         });
-        if started.is_err() {
-            // Not found again by anyone, so it leaves by itself.
+        if started.is_err() && owner {
+            // Not found again by anyone, so it leaves by itself. If this process is not
+            // the owner, the outside clears it away.
             nest::forget(folder, &name);
         }
         started
@@ -220,7 +222,8 @@ pub struct Crew {
     /// Which places need a new engine, why, and since when.
     gone: Vec<Option<(Cause, Instant)>>,
     lost: Option<Lost>,
-    /// The state of a new server, made before anybody could hurt this process.
+    /// The state of a new server, made before anybody could hurt this process. Empty,
+    /// and refused by every engine, if it was not told to begin one.
     fresh: Vec<u8>,
     /// Fingerprint of the state most engines last agreed on. With it, a single
     /// engine is enough to prove what the state is.
@@ -233,14 +236,15 @@ pub struct Crew {
 
 impl Crew {
     pub fn new(launcher: Launcher) -> io::Result<Self> {
-        let mut crew = Self::empty(launcher, nest::create()?, true)?;
+        let mut crew = Self::empty(launcher, nest::create()?, true, Some(0))?;
         crew.start_over()?;
         Ok(crew)
     }
 
-    /// Starts a new server in `folder`, which must be empty.
-    pub(crate) fn begin(launcher: Launcher, folder: &Path) -> io::Result<Self> {
-        let mut crew = Self::empty(launcher, folder.into(), false)?;
+    /// Starts a new server in `folder`, which must be empty. Its history begins with
+    /// that number.
+    pub(crate) fn begin(launcher: Launcher, folder: &Path, history: u64) -> io::Result<Self> {
+        let mut crew = Self::empty(launcher, folder.into(), false, Some(history))?;
         crew.start_over()?;
         Ok(crew)
     }
@@ -248,7 +252,7 @@ impl Crew {
     /// Takes over the engines in `folder` from a supervisor that is gone. Fails if none
     /// is alive, or if it cannot be proven which state is right.
     pub(crate) fn adopt(launcher: Launcher, folder: &Path) -> io::Result<Self> {
-        let mut crew = Self::empty(launcher, folder.into(), false)?;
+        let mut crew = Self::empty(launcher, folder.into(), false, None)?;
         // Oldest first, so the newest in each place stays.
         for (place, name) in nest::engines(folder)? {
             if let Some(engine) = crew.engines.get_mut(place) {
@@ -275,7 +279,12 @@ impl Crew {
         Ok(crew)
     }
 
-    fn empty(launcher: Launcher, folder: PathBuf, owner: bool) -> io::Result<Self> {
+    fn empty(
+        launcher: Launcher,
+        folder: PathBuf,
+        owner: bool,
+        history: Option<u64>,
+    ) -> io::Result<Self> {
         let note = File::options()
             .read(true)
             .write(true)
@@ -289,7 +298,7 @@ impl Crew {
             agreed: 0,
             number: 0,
             replaced: Vec::new(),
-            fresh: State::new(&launcher.image).encode(),
+            fresh: history.map(|h| State::new(&launcher.image, h).encode()).unwrap_or_default(),
             launcher,
             folder,
             owner,
@@ -302,7 +311,7 @@ impl Crew {
         let state = self.fresh.clone();
         self.agree(fingerprint(&state).ok_or_else(|| io::Error::other("a damaged state"))?);
         for i in 0..self.engines.len() {
-            let new = Engine::start(&self.launcher, &self.folder, i, &state, self.agreed)?;
+            let new = self.start(i, &state)?;
             self.replace(i, new);
         }
         self.lost = None;
@@ -539,11 +548,15 @@ impl Crew {
     fn refill(&mut self, state: &[u8]) {
         for i in 0..self.engines.len() {
             let Some((cause, since)) = self.gone[i] else { continue };
-            if let Ok(new) = Engine::start(&self.launcher, &self.folder, i, state, self.agreed) {
+            if let Ok(new) = self.start(i, state) {
                 self.replaced.push(Replaced { engine: i, cause, took: since.elapsed() });
                 self.replace(i, new);
             }
         }
+    }
+
+    fn start(&self, engine: usize, state: &[u8]) -> io::Result<Engine> {
+        Engine::start(&self.launcher, &self.folder, self.owner, engine, state, self.agreed)
     }
 
     fn replace(&mut self, engine: usize, new: Engine) {
@@ -553,11 +566,10 @@ impl Crew {
         }
     }
 
-    fn end(&self, mut engine: Engine) {
+    fn end(&self, engine: Engine) {
         if !self.owner {
-            // If it does not leave, the outside ends it.
-            let name = engine.name.clone();
-            let _ = engine.send(protocol::LEAVE, 0, name.as_bytes());
+            // Only the outside may do that. This process may be damaged, and wrong
+            // about which engine is the good one.
             return;
         }
         if let Some(mut child) = engine.child {

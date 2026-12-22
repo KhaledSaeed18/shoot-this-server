@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use sts_core::host::get;
 use sts_core::site::SITE;
 use sts_core::{Memory, Mirrored, Outcome, Plain, Rng, serve};
-use sts_crew::{Cause, Part, Report, Server, Target, check, seal};
+use sts_crew::{Cause, Part, Report, Server, Target};
 
 fn server() -> Server {
     let port = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -113,6 +113,35 @@ fn healthy_engines_outlast_a_long_row_of_bad_supervisors() {
     let reports = server.reports();
     assert!(!reports.iter().any(|r| matches!(r, Report::New)), "{reports:?}");
     assert!(reports.iter().any(|r| matches!(r, Report::Restarted(_))), "{reports:?}");
+    std::fs::remove_file(&program).unwrap();
+}
+
+/// A supervisor that was hit may do what it was not told, and begin a new server while
+/// the old one is fine. Nobody may ever see an answer from that one.
+#[test]
+fn a_mad_supervisor_cannot_begin_a_new_server() {
+    let mad = std::env::temp_dir().join(format!("sts-mad-{}", std::process::id()));
+    let begin = "if [ -e MAD ] && [ $1 = --sts-supervisor ]; then set -- $1 $2 $3 begin $5; fi";
+    let program = script("confused", &begin.replace("MAD", mad.to_str().unwrap()));
+    let port = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut server = Server::start(&program, Mirrored::NAME, port).unwrap();
+    let mut golden = Golden::new();
+    for _ in 0..3 {
+        golden.check(&mut server, "/visits");
+        std::fs::write(&mad, "").unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(1500));
+                std::fs::remove_file(&mad).unwrap();
+            });
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(1600) {
+                golden.check(&mut server, "/visits");
+            }
+        });
+    }
+    let reports = server.reports();
+    assert!(!reports.iter().any(|r| matches!(r, Report::New)), "{reports:?}");
     std::fs::remove_file(&program).unwrap();
 }
 
@@ -253,27 +282,26 @@ fn losing_all_engines_starts_a_new_server() {
 fn asking_again_with_the_same_key_counts_once() {
     let mut server = server();
     let address = server.address();
-    let call = |headers: &str| {
+    let call = |sent: &[u8]| {
         let mut line = TcpStream::connect(address).unwrap();
-        write!(line, "GET /visits HTTP/1.1\r\nHost: x\r\n{headers}\r\n").unwrap();
+        line.write_all(sent).unwrap();
         let mut reply = Vec::new();
         line.read_to_end(&mut reply).unwrap();
         reply
     };
-    let visit = |key: u64| {
-        let seal = seal(key, b"GET /visits HTTP/1.1\r\n\r\n");
-        let reply = call(&format!("idempotency-KEY: {key}\r\nSeal: {seal}\r\n"));
-        check(seal, &reply).expect("two engines vouch for it")
-    };
-    let first = visit(5);
-    assert_eq!(visit(5), first);
+    let first = server.prepare(&get("/visits"));
+    let reply = call(first.bytes());
+    assert_eq!(call(first.bytes()), reply);
+    let reply = String::from_utf8(server.accept(&reply).unwrap()).unwrap();
+    assert!(reply.contains("Visit number 1."), "{reply}");
     // Without a seal, or with a wrong one, nothing happens.
     for _ in 0..10 {
         for headers in ["", "Idempotency-Key: 6\r\n", "Idempotency-Key: 6\r\nSeal: 6\r\n"] {
-            assert_eq!(call(headers), b"");
+            assert_eq!(call(format!("GET /visits HTTP/1.1\r\n{headers}\r\n").as_bytes()), b"");
         }
     }
-    let second = String::from_utf8(visit(6)).unwrap();
+    let second = server.ask(&get("/visits")).unwrap();
+    let second = String::from_utf8(second).unwrap();
     assert!(second.contains("Visit number 2."), "{second}");
     assert_eq!(restarts(&mut server), 0, "rude clients are no reason to stop");
 }

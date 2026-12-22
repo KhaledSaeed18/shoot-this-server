@@ -25,12 +25,14 @@ use sts_core::site::SITE;
 use sts_gun::Gun;
 
 /// The argument that turns a program into a supervisor. The memory kind of its
-/// engines, the folder where to find them, and what to do there follow.
+/// engines, the folder where to find them, what to do there, and a number follow.
 pub const SUPERVISOR: &str = "--sts-supervisor";
-/// Start a new server, or go on with the engines that are there. Only the outside may
+/// Start a new server, whose history begins with the number. Only the outside may
 /// decide this. A supervisor that was hit while it looked for the engines could
 /// believe that there are none, and throw the memory away.
 pub const BEGIN: &str = "begin";
+/// Go on with the engines that are there. The number says in how many milliseconds it
+/// is time to renew one of them.
 pub const GO_ON: &str = "go-on";
 pub const ENGINES: usize = 3;
 /// What it tells the outside, besides what it replaced: it is about to serve; it ends
@@ -39,8 +41,8 @@ pub const READY: &str = "ready";
 pub const DONE: &str = "done";
 /// It ends because it can do nothing with the engines.
 pub const LOST: &str = "lost";
-/// How long one supervisor lives, and how often an engine is renewed.
-const LIFE: Duration = Duration::from_secs(1);
+/// How long one supervisor lives at most, and how often an engine is renewed.
+pub const LIFE: Duration = Duration::from_secs(1);
 /// For the engines to agree, and for a client to say what it wants. If this is too
 /// short for a very busy computer, engines are replaced for nothing, which does no
 /// harm.
@@ -50,7 +52,7 @@ const LONGEST_HEAD: usize = 8 * 1024;
 /// Set by an experiment to see what a supervisor that hangs does to the server.
 static FROZEN: AtomicBool = AtomicBool::new(false);
 
-pub fn run(memory: &str, folder: &Path, task: &str) -> io::Result<()> {
+pub fn run(memory: &str, folder: &Path, task: &str, number: &str) -> io::Result<()> {
     let born = Instant::now();
     sts_gun::die_quietly();
     sts_gun::forget_children();
@@ -78,17 +80,21 @@ pub fn run(memory: &str, folder: &Path, task: &str) -> io::Result<()> {
         engines: ENGINES,
         patience: PATIENCE,
     };
-    let mut crew = match task {
-        BEGIN => Crew::begin(launcher, folder)?,
-        _ => Crew::adopt(launcher, folder).inspect_err(|_| say(LOST))?,
+    let number: u64 = number.parse().map_err(io::Error::other)?;
+    let (mut crew, life) = match task {
+        BEGIN => (Crew::begin(launcher, folder, number)?, LIFE),
+        _ => {
+            let crew = Crew::adopt(launcher, folder).inspect_err(|_| say(LOST))?;
+            (crew, LIFE.min(Duration::from_millis(number)))
+        }
     };
     say(READY);
+    report(&mut crew);
     loop {
-        report(&mut crew);
         while FROZEN.load(Ordering::Relaxed) {
             std::thread::park();
         }
-        if born.elapsed() >= LIFE {
+        if born.elapsed() >= life {
             let second = UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
             crew.renew(second as usize % ENGINES).map_err(|_| lost())?;
             report(&mut crew);
@@ -115,6 +121,12 @@ pub fn run(memory: &str, folder: &Path, task: &str) -> io::Result<()> {
         }
         drop(client);
         crew.heal().map_err(|_| lost())?;
+        if report(&mut crew) {
+            // The engine that was replaced may be busy with nonsense, and only the
+            // outside can end it. It does that between two supervisors.
+            say(DONE);
+            return Ok(());
+        }
     }
 }
 
@@ -145,10 +157,13 @@ fn say(what: &str) {
     let _ = writeln!(io::stderr(), "{what}");
 }
 
-fn report(crew: &mut Crew) {
-    for r in crew.take_replaced() {
+/// Returns whether there was anything to tell.
+fn report(crew: &mut Crew) -> bool {
+    let replaced = crew.take_replaced();
+    for r in &replaced {
         say(&format!("replaced {} {} {}", r.engine, r.cause.name(), r.took.as_micros()));
     }
+    !replaced.is_empty()
 }
 
 struct Question {

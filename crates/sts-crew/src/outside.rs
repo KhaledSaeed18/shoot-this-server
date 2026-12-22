@@ -1,11 +1,13 @@
 //! The only part that must be trusted. It holds the port, starts a supervisor, and
 //! starts another when that one ends, hangs, or brings an answer that two engines
-//! do not vouch for. It does not know what a right answer is.
+//! do not vouch for. It also ends the engines that are no longer needed. It does not
+//! know what a right answer is, only which questions were asked.
 
 use crate::nest;
 use crate::proof::{check, seal};
-use crate::serve::{BEGIN, DONE, ENGINES, GO_ON, LOST, READY, SUPERVISOR, is_silence};
+use crate::serve::{BEGIN, DONE, ENGINES, GO_ON, LIFE, LOST, READY, SUPERVISOR, is_silence};
 use crate::shooter::{self, Shooter};
+use crate::state::after;
 use crate::supervisor::{Cause, Replaced};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -17,12 +19,14 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// A supervisor that leaves a question unanswered for this long is replaced.
 const PATIENCE: Duration = Duration::from_secs(1);
 /// So is one that lives longer than this. They should all end after one second.
 const LONGEST_LIFE: Duration = Duration::from_secs(5);
+/// More than there can be before a server that never answers is given up.
+const MOST_PASTS: usize = 64;
 /// The very first start may have to wait for a busy computer.
 const STARTING: Duration = Duration::from_secs(20);
 /// After this many supervisors that could do nothing with the engines, and this much
@@ -60,6 +64,7 @@ pub struct Server {
     folder: PathBuf,
     address: SocketAddr,
     now: Arc<Mutex<Now>>,
+    past: Arc<Mutex<Past>>,
     keeper: Option<JoinHandle<()>>,
     reports: Receiver<Report>,
     key: u64,
@@ -93,6 +98,59 @@ impl Now {
     }
 }
 
+/// What the engines must have gone through. An engine with any other history has lost
+/// something, or never belonged to this server.
+#[derive(Default)]
+struct Past {
+    /// Before the last question. There are several if earlier questions were never
+    /// answered, because then nobody knows whether they still counted.
+    before: Vec<u64>,
+    /// The seal of the last question, unless it was answered.
+    asked: Option<u64>,
+}
+
+impl Past {
+    /// Of a new server. No two begin alike.
+    fn begin(&mut self) -> u64 {
+        let time = UNIX_EPOCH.elapsed().map_or(1, |d| d.as_nanos() as u64);
+        let start = after(time, u64::from(std::process::id()));
+        self.before = vec![start];
+        start
+    }
+
+    fn ask(&mut self, seal: u64) {
+        self.before = self.possible();
+        self.before.drain(..self.before.len().saturating_sub(MOST_PASTS));
+        self.asked = Some(seal);
+    }
+
+    /// Histories that include the last question.
+    fn answered(&self) -> impl Iterator<Item = u64> {
+        self.asked.into_iter().flat_map(|seal| self.before.iter().map(move |&h| after(h, seal)))
+    }
+
+    /// All that an engine may have at this moment.
+    fn possible(&self) -> Vec<u64> {
+        self.before.iter().copied().chain(self.answered()).collect()
+    }
+
+    /// The answer to the last question, if two engines with the right past vouch for it.
+    fn accept(&mut self, sent: &[u8]) -> Option<Vec<u8>> {
+        let (history, answer) = self.answered().find_map(|h| Some((h, check(h, sent)?)))?;
+        (self.before, self.asked) = (vec![history], None);
+        Some(answer)
+    }
+}
+
+/// A question that is ready to be sent, as often as necessary.
+pub struct Sealed(Vec<u8>);
+
+impl Sealed {
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 impl Server {
     /// `program` must begin with [`run_if_asked`](crate::run_if_asked).
     pub fn start(program: &Path, memory: &str, port: TcpListener) -> io::Result<Self> {
@@ -109,6 +167,7 @@ impl Server {
         };
         let address = port.local_addr()?;
         let now = Arc::new(Mutex::new(Now::default()));
+        let past = Arc::new(Mutex::new(Past::default()));
         let (say, reports) = channel();
         let keeper = Keeper {
             program: program.into(),
@@ -117,12 +176,13 @@ impl Server {
             port,
             gun_line,
             now: Arc::clone(&now),
+            past: Arc::clone(&past),
             say,
         };
         let keeper = Some(std::thread::spawn(move || keeper.run()));
         // Keys only have to differ from those of the last few questions.
-        let key = std::time::UNIX_EPOCH.elapsed().map_or(1, |d| d.as_micros() as u64);
-        let server = Server { folder, address, now, keeper, reports, key };
+        let key = UNIX_EPOCH.elapsed().map_or(1, |d| d.as_micros() as u64);
+        let server = Server { folder, address, now, past, keeper, reports, key };
         let until = Instant::now() + STARTING;
         loop {
             let now = lock(&server.now);
@@ -165,12 +225,7 @@ impl Server {
     /// the supervisor and asks again with the same key, so that nothing counts
     /// twice.
     pub fn ask(&mut self, request: &[u8]) -> Result<Vec<u8>, Gone> {
-        let question = Self::question(request);
-        let line = &question[..question.len() - 4];
-        self.key += 1;
-        let seal = seal(self.key, &question);
-        let sent = format!("\r\nIdempotency-Key: {}\r\nSeal: {seal}\r\n\r\n", self.key);
-        let sent = [line, sent.as_bytes()].concat();
+        let question = self.prepare(request);
         let until = Instant::now() + ENOUGH;
         while Instant::now() < until {
             let asked = {
@@ -178,7 +233,8 @@ impl Server {
                 // If this one was told to end, the next one gets the question.
                 now.count + u64::from(now.ended)
             };
-            let answer = call(self.address, &sent).ok().and_then(|answer| check(seal, &answer));
+            let answer = call(self.address, question.bytes()).ok();
+            let answer = answer.and_then(|answer| self.accept(&answer));
             let mut now = lock(&self.now);
             if let Some(answer) = answer {
                 // Whoever brought it, the engines are alive and well.
@@ -191,6 +247,23 @@ impl Server {
             }
         }
         Err(Gone)
+    }
+
+    /// Gives a question its key and seal. The one before counts as over, even if it was
+    /// never answered. [`ask`](Self::ask) does this and everything else.
+    pub fn prepare(&mut self, request: &[u8]) -> Sealed {
+        let question = Self::question(request);
+        let line = &question[..question.len() - 4];
+        self.key += 1;
+        let seal = seal(self.key, &question);
+        lock(&self.past).ask(seal);
+        let rest = format!("\r\nIdempotency-Key: {}\r\nSeal: {seal}\r\n\r\n", self.key);
+        Sealed([line, rest.as_bytes()].concat())
+    }
+
+    /// The answer to the last question, if what came back can be trusted.
+    pub fn accept(&mut self, sent: &[u8]) -> Option<Vec<u8>> {
+        lock(&self.past).accept(sent)
     }
 
     /// What happened since the last call.
@@ -209,13 +282,13 @@ impl Drop for Server {
         if let Some(keeper) = self.keeper.take() {
             let _ = keeper.join();
         }
-        nest::sweep(&self.folder, true);
+        nest::sweep(&self.folder, &mut Vec::new(), &[]);
         let _ = std::fs::remove_dir_all(&self.folder);
     }
 }
 
-fn lock(now: &Mutex<Now>) -> MutexGuard<'_, Now> {
-    now.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
+    it.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Makes sure there is always a supervisor.
@@ -226,6 +299,7 @@ struct Keeper {
     port: TcpListener,
     gun_line: UnixListener,
     now: Arc<Mutex<Now>>,
+    past: Arc<Mutex<Past>>,
     say: Sender<Report>,
 }
 
@@ -236,13 +310,22 @@ impl Keeper {
         let mut new = true;
         let (mut lost, mut failing) = (0, None);
         let mut broken = None;
+        let mut seen = Vec::new();
+        // Supervisors may end early, but an engine is renewed as often as ever.
+        let mut renewal = Instant::now() + LIFE;
         loop {
             let told = {
                 let mut now = lock(&self.now);
                 if now.stop {
                     return;
                 }
-                let (supervisor, told) = self.launch(if new { BEGIN } else { GO_ON }).unzip();
+                let (supervisor, told) = if new {
+                    self.launch(BEGIN, lock(&self.past).begin())
+                } else {
+                    let left = renewal.saturating_duration_since(Instant::now());
+                    self.launch(GO_ON, left.as_millis() as u64)
+                }
+                .unzip();
                 *now = Now { supervisor, count: now.count + 1, ..Now::default() };
                 told
             };
@@ -256,6 +339,9 @@ impl Keeper {
                 new &= !now.ready && !now.useful;
                 (now.useful, now.lost)
             };
+            if Instant::now() >= renewal {
+                renewal = Instant::now() + LIFE;
+            }
             if !planned {
                 broken.get_or_insert_with(Instant::now);
             }
@@ -271,9 +357,10 @@ impl Keeper {
             if hopeless {
                 (lost, failing) = (0, None);
             }
-            // The supervisor must not end processes itself, so its leftovers are
-            // cleared away here.
-            let any_left = nest::sweep(&self.folder, hopeless || new);
+            // The supervisor cannot end anything itself, so this is where engines that
+            // were replaced go.
+            let good = if hopeless || new { Vec::new() } else { lock(&self.past).possible() };
+            let any_left = nest::sweep(&self.folder, &mut seen, &good);
             if (hopeless || !any_left) && !new {
                 new = true;
                 let _ = self.say.send(Report::New);
@@ -282,7 +369,7 @@ impl Keeper {
     }
 
     /// The new supervisor, and the line on which it tells what happens.
-    fn launch(&self, task: &str) -> Option<(Child, UnixStream)> {
+    fn launch(&self, task: &str, number: u64) -> Option<(Child, UnixStream)> {
         clean(&self.port);
         clean(&self.gun_line);
         let _alone = nest::one_at_a_time();
@@ -291,7 +378,7 @@ impl Keeper {
         let supervisor = Command::new(&self.program)
             .args([SUPERVISOR, &self.memory])
             .arg(&self.folder)
-            .arg(task)
+            .args([task, &number.to_string()])
             .env_clear()
             // Kept open here too, so callers wait in line while there is no
             // supervisor, instead of being refused.
@@ -396,6 +483,37 @@ fn understand(line: &[u8]) -> Option<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proof::{attach, proof};
+
+    #[test]
+    fn only_engines_with_the_right_past_can_answer() {
+        const ANSWER: &[u8] = b"HTTP/1.1 200 OK\r\n\r\nyes";
+        let by = |history| attach(ANSWER, &[0, 1].map(|p| (p, proof(p, history, ANSWER))));
+        let mut past = Past::default();
+        let start = past.begin();
+        assert_eq!(past.possible(), [start]);
+        assert_eq!(past.accept(&by(start)), None, "nothing was asked");
+        past.ask(7);
+        for wrong in [start, after(start, 8), after(start + 1, 7), after(after(start, 7), 7)] {
+            assert_eq!(past.accept(&by(wrong)), None);
+        }
+        assert_eq!(past.possible(), [start, after(start, 7)]);
+        assert_eq!(past.accept(&by(after(start, 7))).as_deref(), Some(ANSWER));
+        assert_eq!(past.possible(), [after(start, 7)]);
+        // Never answered, so it may have counted or not.
+        past.ask(8);
+        past.ask(9);
+        let skipped = after(after(start, 7), 9);
+        assert!(past.possible().contains(&skipped));
+        assert_eq!(past.accept(&by(after(after(after(start, 7), 8), 9))).as_deref(), Some(ANSWER));
+        assert!(!past.possible().contains(&skipped));
+        for seal in 0..100 {
+            past.ask(seal);
+        }
+        assert_eq!(past.possible().len(), 2 * MOST_PASTS);
+        assert_ne!(past.begin(), start);
+        assert_eq!(past.possible().len(), 2, "the last question is still open");
+    }
 
     #[test]
     fn nonsense_reports_are_ignored() {
