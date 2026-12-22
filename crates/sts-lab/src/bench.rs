@@ -74,7 +74,7 @@ fn processes(requests: &[Vec<u8>]) {
     let mut alone = Mirrored::from_image(&SITE.image);
     let program = std::env::current_exe().expect("this program has a path");
     let mut crews = [1, 3].map(|engines| {
-        let (memory, image) = (Mirrored::NAME, SITE.image.clone());
+        let (memory, image) = (Mirrored::NAME.into(), SITE.image.clone());
         let patience = Duration::from_secs(5);
         let launcher = Launcher { program: program.clone(), memory, image, engines, patience };
         Crew::new(launcher).expect("engines start")

@@ -20,8 +20,8 @@ mod quiet;
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 mod system;
 
-pub use cage::{CAGED, cage};
-pub use quiet::die_quietly;
+pub use cage::{CAGED, cage, disarm};
+pub use quiet::{die_quietly, end_process, forget_children};
 
 /// What to aim at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

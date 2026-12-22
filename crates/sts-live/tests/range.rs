@@ -6,18 +6,18 @@ use sts_core::host::get;
 use sts_core::site::SITE;
 use sts_core::{Mirrored, Plain, Rng};
 use sts_live::contestant::{Contestant, Health};
-use sts_live::range::{Answer, Range, Side};
+use sts_live::range::{Answer, Range, Side, Victim};
 
 fn program() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_sts-live"))
 }
 
 fn unprotected() -> Contestant<Plain> {
-    Contestant::new("x", 1, program()).unwrap()
+    Contestant::bare("x", program()).unwrap()
 }
 
 fn protected() -> Contestant<Mirrored> {
-    Contestant::new("x", 3, program()).unwrap()
+    Contestant::guarded("x", program()).unwrap()
 }
 
 #[test]
@@ -64,6 +64,26 @@ fn a_wreck_stops_the_one_and_not_the_other() {
 }
 
 #[test]
+fn wrecking_the_supervisor_stops_nothing() {
+    let mut rng = Rng::new(4);
+    let mut c = protected();
+    for _ in 0..20 {
+        c.wreck_supervisor(&mut rng);
+        for _ in 0..5 {
+            let answer = c.ask(&get("/visits"), true);
+            if !matches!(answer, Some(Ok(_))) {
+                panic!("{:?}, {}", c.health().clone(), c.update());
+            }
+            c.settle();
+        }
+    }
+    let update = c.update();
+    assert!(update.contains("\"broken\":0") && update.contains("\"answered\":100"), "{update}");
+    assert!(!update.contains("\"supervisors\":0"), "{update}");
+    assert!(!update.contains("\"supervisor\":null"), "{update}");
+}
+
+#[test]
 fn three_engines_take_their_share_of_hits_and_stay_fine() {
     let mut rng = Rng::new(1);
     let mut c = protected();
@@ -106,8 +126,8 @@ fn shots_reach_both_servers_and_the_audience() {
     let (first, updates) = range.watch().unwrap();
     assert!(first.contains("\"start\":[") && first.contains("\"watching\":1"));
     assert_eq!(range.shoot(visitor, 1000), 50, "one visitor is limited");
-    assert!(range.wreck(visitor));
-    assert!(!range.wreck(visitor), "one engine a second");
+    assert!(range.wreck(visitor, Victim::Engine));
+    assert!(!range.wreck(visitor, Victim::Supervisor), "one process a second");
     for _ in 0..20 {
         range.round(&get("/"));
     }

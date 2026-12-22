@@ -1,14 +1,22 @@
-//! The trusted part: it compares the engines and replaces the one that is wrong.
-//! Everything here must stay small, because nothing checks it.
+//! Compares the engines and replaces the one that is wrong.
+//!
+//! Inside a trusted program nothing checks this code, so it must stay small. As a
+//! process of its own it can be destroyed too, so everything the next supervisor
+//! needs is with the engines, or in the note next to them.
 
 use crate::engine::ENGINE;
+use crate::nest;
+use crate::proof::{NEEDED, seal};
 use crate::protocol;
+use crate::shooter::Shooter;
+use crate::state::{State, digest};
+use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::os::unix::fs::FileExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// How long to listen to one engine before looking at the next.
@@ -24,7 +32,7 @@ pub struct Launcher {
     /// A program whose `main` begins with [`run_if_asked`](crate::run_if_asked).
     pub program: PathBuf,
     /// The kind of memory each engine uses, such as `Mirrored::NAME`.
-    pub memory: &'static str,
+    pub memory: String,
     /// The state a completely new server starts from.
     pub image: Vec<u8>,
     pub engines: usize,
@@ -33,43 +41,66 @@ pub struct Launcher {
     pub patience: Duration,
 }
 
-pub(crate) struct Engine {
-    pub(crate) child: Child,
+struct Engine {
+    name: String,
+    /// Known only to the supervisor that started it.
+    child: Option<Child>,
     line: UnixStream,
     /// Bytes that arrived but are not a whole message yet.
     inbox: Vec<u8>,
 }
 
 impl Engine {
-    fn start(launcher: &Launcher, image: &[u8]) -> io::Result<Self> {
-        // One at a time: otherwise an engine could inherit its neighbour's line
-        // in the instant before that line is marked private.
-        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-        let guard = ONE_AT_A_TIME.lock();
-        let (line, theirs) = UnixStream::pair()?;
-        let input: OwnedFd = theirs.try_clone()?.into();
-        let output: OwnedFd = theirs.into();
-        let child = Command::new(&launcher.program)
-            .args([ENGINE, launcher.memory])
-            .env_clear()
-            .stdin(Stdio::from(input))
-            .stdout(Stdio::from(output))
-            .stderr(Stdio::null())
-            .spawn()?;
-        drop(guard);
-        let mut engine = Engine { child, line, inbox: Vec::new() };
-        engine.send(protocol::LOAD, 0, image)?;
-        let loaded = engine.wait(protocol::LOAD, 0, Instant::now() + STARTING);
-        if loaded.as_deref() == Ok(protocol::digest(image).to_le_bytes().as_slice()) {
-            return Ok(engine);
-        }
-        let _ = engine.child.kill();
-        let end = engine.child.wait()?;
-        let what = loaded.map_or_else(|cause| format!("{cause:?}"), |_| "wrong state".into());
-        Err(io::Error::other(format!("a new engine did not start: {what}, {end}")))
+    /// Calls an engine that is already there.
+    fn find(folder: &Path, name: String) -> io::Result<Self> {
+        let line = UnixStream::connect(nest::file(folder, &name, "line"))?;
+        Ok(Engine { name, child: None, line, inbox: Vec::new() })
     }
 
-    pub(crate) fn send(&mut self, kind: u8, number: u32, body: &[u8]) -> io::Result<()> {
+    /// Starts a new one that continues from `state`, which must have the
+    /// fingerprint `agreed`.
+    fn start(
+        launcher: &Launcher,
+        folder: &Path,
+        place: usize,
+        state: &[u8],
+        agreed: u64,
+    ) -> io::Result<Self> {
+        let name = nest::new_name(place);
+        let started = Self::launch(launcher, folder, place, &name).and_then(|child| {
+            let mut engine = Engine::find(folder, name.clone())?;
+            engine.child = Some(child);
+            engine.send(protocol::LOAD, 0, state)?;
+            let loaded = engine.wait(protocol::LOAD, 0, Instant::now() + STARTING);
+            if loaded.as_deref() == Ok(agreed.to_le_bytes().as_slice()) {
+                return Ok(engine);
+            }
+            let what = loaded.map_or_else(|cause| cause.name(), |_| "wrong state");
+            let end = engine.child.as_mut().and_then(|c| c.try_wait().ok()?);
+            Err(io::Error::other(format!("a new engine did not start: {what}, {end:?}")))
+        });
+        if started.is_err() {
+            // Not found again by anyone, so it leaves by itself.
+            nest::forget(folder, &name);
+        }
+        started
+    }
+
+    fn launch(launcher: &Launcher, folder: &Path, place: usize, name: &str) -> io::Result<Child> {
+        let _alone = nest::one_at_a_time();
+        let line = UnixListener::bind(nest::file(folder, name, "line"))?;
+        let gun_line = UnixListener::bind(nest::file(folder, name, "gun"))?;
+        Command::new(&launcher.program)
+            .args([ENGINE, &launcher.memory, &place.to_string()])
+            .arg(nest::file(folder, name, "pid"))
+            .env_clear()
+            .stdin(Stdio::from(OwnedFd::from(line)))
+            .stdout(Stdio::from(OwnedFd::from(gun_line)))
+            .stderr(Stdio::null())
+            .spawn()
+    }
+
+    fn send(&mut self, kind: u8, number: u32, body: &[u8]) -> io::Result<()> {
         self.line.set_write_timeout(Some(GRACE))?;
         protocol::write(&mut self.line, kind, number, body)
     }
@@ -111,13 +142,6 @@ impl Engine {
     }
 }
 
-impl Drop for Engine {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 /// Why an engine was replaced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cause {
@@ -133,6 +157,25 @@ pub enum Cause {
     Renewed,
     /// Its peers were lost, so it went back one request together with them.
     Rewound,
+}
+
+impl Cause {
+    const ALL: [(Cause, &str); 6] = [
+        (Cause::Outvoted, "outvoted"),
+        (Cause::GaveUp, "gave-up"),
+        (Cause::Died, "died"),
+        (Cause::Silent, "silent"),
+        (Cause::Renewed, "renewed"),
+        (Cause::Rewound, "rewound"),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.into_iter().find(|(cause, _)| *cause == self).map_or("", |(_, name)| name)
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|(_, known)| *known == name).map(|(cause, _)| cause)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -154,44 +197,120 @@ pub enum Lost {
 
 type Answer = Option<Result<Vec<u8>, Cause>>;
 
+/// A reply, and what engines said to vouch for it, by place.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Proven {
+    pub reply: Vec<u8>,
+    pub proofs: Vec<(usize, u64)>,
+}
+
 pub struct Crew {
     launcher: Launcher,
-    pub(crate) engines: Vec<Option<Engine>>,
-    /// Why each empty place is empty, and since when.
+    folder: PathBuf,
+    /// Whether this program is trusted. If so it ends engines itself, and they and
+    /// the folder go when it goes.
+    owner: bool,
+    /// An engine that is no longer trusted stays until its replacement is ready.
+    /// If the supervisor itself was the damaged one, the next one can still save
+    /// the state from it.
+    engines: Vec<Option<Engine>>,
+    /// Which places need a new engine, why, and since when.
     gone: Vec<Option<(Cause, Instant)>>,
     lost: Option<Lost>,
     /// Fingerprint of the state most engines last agreed on. With it, a single
     /// engine is enough to prove what the state is.
     agreed: u64,
+    /// The same fingerprint, where the next supervisor can find it.
+    note: File,
     number: u32,
     replaced: Vec<Replaced>,
 }
 
 impl Crew {
     pub fn new(launcher: Launcher) -> io::Result<Self> {
-        let mut crew = Crew {
-            engines: Vec::new(),
-            gone: Vec::new(),
+        let mut crew = Self::empty(launcher, nest::create()?, true)?;
+        crew.start_over()?;
+        Ok(crew)
+    }
+
+    /// Takes over the engines in `folder` from a supervisor that is gone. Starts a
+    /// new server, and returns true, only if none of them is alive. Fails if they
+    /// are, but it cannot be proven which state is right.
+    pub(crate) fn adopt(launcher: Launcher, folder: &Path) -> io::Result<(Self, bool)> {
+        let mut crew = Self::empty(launcher, folder.into(), false)?;
+        // Oldest first, so the newest in each place stays.
+        for (place, name) in nest::engines(folder)? {
+            if let Some(engine) = crew.engines.get_mut(place) {
+                *engine = Engine::find(folder, name).ok();
+                crew.gone[place] = engine.is_none().then(|| (Cause::Died, Instant::now()));
+            }
+        }
+        if crew.engines.iter().all(Option::is_none) {
+            crew.start_over()?;
+            return Ok((crew, true));
+        }
+        let mut noted = [0; 8];
+        let _ = crew.note.read_exact_at(&mut noted, 0);
+        crew.agreed = u64::from_le_bytes(noted);
+        crew.order_all(protocol::STATE, &[]);
+        let patience = crew.launcher.patience;
+        let answers =
+            crew.collect(protocol::STATE, patience, |a| majority(a, |state| state).is_some());
+        // Most engines need no proof. The note decides when there are not enough
+        // left, or when the last question reached only some of them.
+        let state = majority(&answers, |state| state).cloned();
+        let state = state.or_else(|| crew.find_agreed(&answers));
+        let state = state.or_else(|| crew.ask_agreed(protocol::BEFORE));
+        let state = state.ok_or_else(|| io::Error::other("nobody can prove the state"))?;
+        crew.agree(digest(&state));
+        crew.dismiss_unless(protocol::STATE, &answers, |theirs| *theirs == state);
+        crew.refill(&state);
+        Ok((crew, false))
+    }
+
+    fn empty(launcher: Launcher, folder: PathBuf, owner: bool) -> io::Result<Self> {
+        let note = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(folder.join("agreed"))?;
+        Ok(Crew {
+            engines: (0..launcher.engines).map(|_| None).collect(),
+            gone: vec![Some((Cause::Died, Instant::now())); launcher.engines],
             lost: None,
             agreed: 0,
             number: 0,
             replaced: Vec::new(),
             launcher,
-        };
-        crew.start_over()?;
-        Ok(crew)
+            folder,
+            owner,
+            note,
+        })
     }
 
     /// A completely new server that remembers nothing.
     pub fn start_over(&mut self) -> io::Result<()> {
-        self.engines.clear();
-        for _ in 0..self.launcher.engines {
-            self.engines.push(Some(Engine::start(&self.launcher, &self.launcher.image)?));
+        let state = State::new(&self.launcher.image).encode();
+        for i in 0..self.engines.len() {
+            let new = Engine::start(&self.launcher, &self.folder, i, &state, digest(&state))?;
+            self.replace(i, new);
         }
-        self.gone = vec![None; self.launcher.engines];
-        self.agreed = protocol::digest(&self.launcher.image);
+        self.agree(digest(&state));
         self.lost = None;
         Ok(())
+    }
+
+    /// For hurting the engines.
+    pub fn shooter(&self) -> Shooter {
+        Shooter::new(&self.folder)
+    }
+
+    fn agree(&mut self, state: u64) {
+        self.agreed = state;
+        // Without the note everything still works, unless several things break at
+        // once.
+        let _ = self.note.write_all_at(&state.to_le_bytes(), 0);
     }
 
     /// Puts one request to all engines and returns the reply that most of them
@@ -200,55 +319,91 @@ impl Crew {
     ///
     /// Once the server is lost it stays lost until [`start_over`](Self::start_over).
     pub fn ask(&mut self, request: &[u8]) -> Result<Vec<u8>, Lost> {
-        self.ask_during(request, |_| {})
+        self.ask_once(0, request, || {})
     }
 
-    /// Like [`ask`](Self::ask), and runs `during` while the engines are working.
-    pub fn ask_during(
+    /// Like [`ask`](Self::ask), and runs `during` while the engines are working. A
+    /// question with the same `key` as the one before gets the same answer, and
+    /// changes nothing. 0 is no key.
+    pub fn ask_once(
         &mut self,
+        key: u64,
         request: &[u8],
-        during: impl FnOnce(&mut Self),
+        during: impl FnOnce(),
     ) -> Result<Vec<u8>, Lost> {
+        let answer = self.ask_sealed(key, seal(key, request), request, during)?;
+        // The seal was made here, so only damaged engines could refuse it.
+        answer.map(|answer| answer.reply).ok_or(Lost::NoMajority)
+    }
+
+    /// Like [`ask_once`](Self::ask_once), for a question that was sealed by whoever
+    /// asked it, and an answer that this supervisor need not be trusted with. `None`
+    /// if the question does not match its seal; then nothing was done.
+    pub(crate) fn ask_sealed(
+        &mut self,
+        key: u64,
+        seal: u64,
+        request: &[u8],
+        during: impl FnOnce(),
+    ) -> Result<Option<Proven>, Lost> {
         self.still_here()?;
+        let request = &[&key.to_le_bytes(), seal.to_le_bytes().as_slice(), request].concat();
         let first = self.vote(request, during);
         // A crew of one has nobody to learn from.
         if first.is_ok() || self.engines.len() == 1 {
             return first.or_else(|lost| self.lose(lost));
         }
-        let again = self.rewind().and_then(|()| self.vote(request, |_| {}));
+        let again = self.rewind().and_then(|()| self.vote(request, || {}));
         again.or_else(|lost| self.lose(lost))
     }
 
-    fn vote(&mut self, request: &[u8], during: impl FnOnce(&mut Self)) -> Result<Vec<u8>, Lost> {
+    fn vote(&mut self, request: &[u8], during: impl FnOnce()) -> Result<Option<Proven>, Lost> {
         self.order_all(protocol::ASK, request);
-        during(self);
+        during();
         let answers =
-            self.collect(protocol::ASK, self.launcher.patience, |a| majority(a).is_some());
+            self.collect(protocol::ASK, self.launcher.patience, |a| majority(a, vote).is_some());
         // If the vote fails, nobody is dismissed yet: anyone may still know the
         // state before it.
-        let Some(winner) = majority(&answers) else { return Err(Lost::NoMajority) };
+        let Some(winner) = majority(&answers, vote).map(|answer| vote(answer)) else {
+            return Err(Lost::NoMajority);
+        };
         let reply = match winner.split_first_chunk::<9>() {
             Some(([protocol::REPLIED, state @ ..], reply)) => {
-                self.agreed = u64::from_le_bytes(*state);
+                // Noted before anybody hears the reply, so that no later supervisor
+                // goes back to before it.
+                self.agree(u64::from_le_bytes(*state));
                 reply.to_vec()
             }
+            Some(([protocol::REFUSED, ..], _)) => return Ok(None),
             Some(([protocol::CRASHED, ..], reason)) => {
                 return Err(Lost::Stopped(String::from_utf8_lossy(reason).into()));
             }
             _ => return Err(Lost::NoMajority),
         };
-        self.dismiss_unless(&answers, |vote| vote == winner);
-        Ok(reply)
+        let mut proofs = Vec::new();
+        for (place, answer) in answers.iter().enumerate() {
+            if let Some(Ok(answer)) = answer
+                && vote(answer) == winner
+                && let Some(proof) = answer.last_chunk()
+                && proofs.len() < NEEDED
+            {
+                proofs.push((place, u64::from_le_bytes(*proof)));
+            }
+        }
+        self.dismiss_unless(protocol::ASK, &answers, |answer| vote(answer) == winner);
+        Ok(Some(Proven { reply, proofs }))
     }
 
     /// Takes the last request back: everyone starts again from the state before
-    /// it, which any single engine can supply.
+    /// it, which any single engine can supply. One that never got to answer is
+    /// still in that state.
     fn rewind(&mut self) -> Result<(), Lost> {
-        let image = self.agreed_state(protocol::BEFORE)?;
+        let state = self.ask_agreed(protocol::BEFORE);
+        let state = state.or_else(|| self.ask_agreed(protocol::STATE)).ok_or(Lost::NoMajority)?;
         for i in 0..self.engines.len() {
             self.dismiss(i, Cause::Rewound);
         }
-        self.refill(&image);
+        self.refill(&state);
         Ok(())
     }
 
@@ -256,9 +411,9 @@ impl Crew {
     /// others agree on.
     pub fn heal(&mut self) -> Result<(), Lost> {
         self.still_here()?;
-        if self.engines.iter().any(Option::is_none) {
-            let image = self.agreed_state(protocol::IMAGE).or_else(|lost| self.lose(lost))?;
-            self.refill(&image);
+        if self.gone.iter().any(Option::is_some) {
+            let state = self.agreed_state()?;
+            self.refill(&state);
         }
         Ok(())
     }
@@ -268,9 +423,9 @@ impl Crew {
     /// out in good time who could not hand it over in an emergency.
     pub fn renew(&mut self, engine: usize) -> Result<(), Lost> {
         self.still_here()?;
-        let image = self.agreed_state(protocol::IMAGE).or_else(|lost| self.lose(lost))?;
+        let state = self.agreed_state()?;
         self.dismiss(engine, Cause::Renewed);
-        self.refill(&image);
+        self.refill(&state);
         Ok(())
     }
 
@@ -279,23 +434,30 @@ impl Crew {
         std::mem::take(&mut self.replaced)
     }
 
-    /// Everything each engine stores, for drawing. Not part of any decision.
-    pub fn raw(&mut self) -> Vec<Option<Vec<u8>>> {
-        self.order_all(protocol::RAW, &[]);
-        let answers = self.collect(protocol::RAW, GRACE, |a| majority(a).is_some());
-        answers.into_iter().map(|a| a.and_then(Result::ok)).collect()
+    /// The state everyone agreed on, from whoever has it. Engines that cannot
+    /// supply it are dismissed.
+    fn agreed_state(&mut self) -> Result<Vec<u8>, Lost> {
+        let answers = self.ask_state(protocol::STATE);
+        let Some(state) = self.find_agreed(&answers) else { return self.lose(Lost::NoMajority) };
+        self.dismiss_unless(protocol::STATE, &answers, |theirs| *theirs == state);
+        Ok(state)
     }
 
-    /// The state with the fingerprint everyone agreed on, from whoever has it.
-    /// Engines that cannot supply it are dismissed.
-    fn agreed_state(&mut self, which: u8) -> Result<Vec<u8>, Lost> {
-        let agreed = self.agreed;
-        let right = |image: &Vec<u8>| protocol::digest(image) == agreed;
-        let one_is_right = |a: &[Answer]| a.iter().flatten().flatten().any(right);
+    fn ask_agreed(&mut self, which: u8) -> Option<Vec<u8>> {
+        let answers = self.ask_state(which);
+        self.find_agreed(&answers)
+    }
+
+    fn ask_state(&mut self, which: u8) -> Vec<Answer> {
         self.order_all(which, &[]);
-        let answers = self.collect(which, self.launcher.patience, one_is_right);
-        self.dismiss_unless(&answers, right);
-        answers.into_iter().flatten().flatten().find(right).ok_or(Lost::NoMajority)
+        let agreed = self.agreed;
+        self.collect(which, self.launcher.patience, |answers| {
+            answers.iter().flatten().flatten().any(|state| digest(state) == agreed)
+        })
+    }
+
+    fn find_agreed(&self, answers: &[Answer]) -> Option<Vec<u8>> {
+        answers.iter().flatten().flatten().find(|state| digest(state) == self.agreed).cloned()
     }
 
     fn still_here(&self) -> Result<(), Lost> {
@@ -309,9 +471,11 @@ impl Crew {
 
     fn order_all(&mut self, kind: u8, body: &[u8]) {
         self.number = self.number.wrapping_add(1);
-        for engine in self.engines.iter_mut().flatten() {
-            // A failure shows up again when there is nothing to read.
-            let _ = engine.send(kind, self.number, body);
+        for (engine, gone) in self.engines.iter_mut().zip(&self.gone) {
+            if let (Some(engine), None) = (engine, gone) {
+                // A failure shows up again when there is nothing to read.
+                let _ = engine.send(kind, self.number, body);
+            }
         }
     }
 
@@ -340,17 +504,15 @@ impl Crew {
         answers
     }
 
-    pub(crate) fn wait_for(&mut self, engine: usize, kind: u8) {
-        if let Some(engine) = &mut self.engines[engine] {
-            let _ = engine.wait(kind, 0, Instant::now() + self.launcher.patience);
-        }
-    }
-
-    fn dismiss_unless(&mut self, answers: &[Answer], right: impl Fn(&Vec<u8>) -> bool) {
+    fn dismiss_unless(&mut self, asked: u8, answers: &[Answer], right: impl Fn(&Vec<u8>) -> bool) {
         for (i, answer) in answers.iter().enumerate() {
             let cause = match answer {
                 Some(Ok(answer)) if right(answer) => continue,
-                Some(Ok(a)) if a.first() == Some(&protocol::CRASHED) => Cause::GaveUp,
+                Some(Ok(answer))
+                    if asked == protocol::ASK && answer.first() == Some(&protocol::CRASHED) =>
+                {
+                    Cause::GaveUp
+                }
                 Some(Ok(_)) => Cause::Outvoted,
                 Some(Err(cause)) => *cause,
                 None => Cause::Silent,
@@ -360,34 +522,63 @@ impl Crew {
     }
 
     fn dismiss(&mut self, engine: usize, cause: Cause) {
-        // Dropping the engine kills its process.
-        if self.engines[engine].take().is_some() {
-            self.gone[engine] = Some((cause, Instant::now()));
-        }
+        self.gone[engine].get_or_insert((cause, Instant::now()));
     }
 
     /// If an engine does not start the others carry on, and the next call of
     /// [`heal`](Self::heal) tries again.
-    fn refill(&mut self, image: &[u8]) {
+    fn refill(&mut self, state: &[u8]) {
         for i in 0..self.engines.len() {
             let Some((cause, since)) = self.gone[i] else { continue };
-            if let Ok(engine) = Engine::start(&self.launcher, image) {
-                self.fill(i, engine, cause, since);
+            if let Ok(new) = Engine::start(&self.launcher, &self.folder, i, state, self.agreed) {
+                self.replaced.push(Replaced { engine: i, cause, took: since.elapsed() });
+                self.replace(i, new);
             }
         }
     }
 
-    fn fill(&mut self, engine: usize, new: Engine, cause: Cause, since: Instant) {
-        self.engines[engine] = Some(new);
+    fn replace(&mut self, engine: usize, new: Engine) {
         self.gone[engine] = None;
-        self.replaced.push(Replaced { engine, cause, took: since.elapsed() });
+        if let Some(old) = self.engines[engine].replace(new) {
+            self.end(old);
+        }
+    }
+
+    fn end(&self, mut engine: Engine) {
+        if !self.owner {
+            // If it does not leave, the outside ends it.
+            let _ = engine.send(protocol::QUIT, 0, &[]);
+            return;
+        }
+        if let Some(mut child) = engine.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        nest::forget(&self.folder, &engine.name);
     }
 }
 
-/// The answer that more than half of all engines gave.
-fn majority(answers: &[Answer]) -> Option<&Vec<u8>> {
+impl Drop for Crew {
+    fn drop(&mut self) {
+        if self.owner {
+            for engine in std::mem::take(&mut self.engines).into_iter().flatten() {
+                self.end(engine);
+            }
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+}
+
+/// What must be the same in the answers of all engines: everything but the proof.
+fn vote(answer: &[u8]) -> &[u8] {
+    answer.split_last_chunk::<8>().map_or(answer, |(vote, _)| vote)
+}
+
+/// The answer that more than half of all engines gave, going by the `part` of it
+/// that counts.
+fn majority(answers: &[Answer], part: fn(&[u8]) -> &[u8]) -> Option<&Vec<u8>> {
     let given = || answers.iter().flatten().flatten();
-    given().find(|a| given().filter(|b| a == b).count() > answers.len() / 2)
+    given().find(|a| given().filter(|b| part(a) == part(b)).count() > answers.len() / 2)
 }
 
 #[cfg(test)]
@@ -411,7 +602,7 @@ mod tests {
             vec![a(), None, a()],
             vec![a(), a(), gone()],
         ] {
-            assert_eq!(majority(&answers), Some(&one), "{answers:?}");
+            assert_eq!(majority(&answers, |all| all), Some(&one), "{answers:?}");
         }
         for answers in [
             vec![None],
@@ -423,7 +614,7 @@ mod tests {
             vec![a(), gone(), gone()],
             vec![gone(), gone(), gone()],
         ] {
-            assert_eq!(majority(&answers), None, "{answers:?}");
+            assert_eq!(majority(&answers, |all| all), None, "{answers:?}");
         }
     }
 }

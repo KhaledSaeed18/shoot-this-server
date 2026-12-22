@@ -23,7 +23,8 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --release
       - run: cargo run --release -p sts-lab -- wreck --trials 500
-      # The cage kills an engine that makes a system call it may not make. The
+      - run: cargo run --release -p sts-lab -- topple --trials 500
+      # The cages end a process that makes a system call it may not make. The
       # kernel notes the number of the call.
       - if: failure() && runner.os == 'Linux'
         run: sudo dmesg | grep -oE 'type=1326.*' | grep -oE 'comm=\S+|syscall=\S+' | paste - - | sort | uniq -c

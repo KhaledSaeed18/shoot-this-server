@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       trials:
-        description: Trials for the wreck experiment
+        description: Trials for wreck and topple
         default: "10000"
       seed:
         description: Seed
@@ -15,10 +15,12 @@ permissions:
   contents: read
 
 jobs:
-  wreck:
+  run:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm]
+        experiment: [wreck, topple, bench]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -28,7 +30,11 @@ jobs:
       - env:
           TRIALS: ${{ inputs.trials }}
           SEED: ${{ inputs.seed }}
+          EXPERIMENT: ${{ matrix.experiment }}
         run: |
           set -o pipefail
-          ./target/release/sts-lab wreck --trials "$TRIALS" --seed "$SEED" | tee -a "$GITHUB_STEP_SUMMARY"
-          ./target/release/sts-lab bench | tee -a "$GITHUB_STEP_SUMMARY"
+          ./target/release/sts-lab "$EXPERIMENT" --trials "$TRIALS" --seed "$SEED" | tee -a "$GITHUB_STEP_SUMMARY"
+      # The cages end a process that makes a system call it may not make. The kernel
+      # notes the number of the call.
+      - if: always()
+        run: sudo dmesg | grep -oE 'type=1326.*' | grep -oE 'syscall=\S+' | sort | uniq -c | sort -rn | head -20 || true

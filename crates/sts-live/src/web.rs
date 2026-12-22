@@ -1,7 +1,7 @@
 //! The trusted front door. It speaks just enough HTTP for the page, and passes
 //! on a damaged server's reply only when the reply is right.
 
-use crate::range::{Answer, Range, Side};
+use crate::range::{Answer, Range, Side, Victim};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::sync::Arc;
@@ -94,11 +94,12 @@ fn handle(mut stream: TcpStream, range: &Range, behind_proxy: bool) -> io::Resul
             let status = if fired == 0 { "429 Too Many Requests" } else { "200 OK" };
             respond(&mut stream, status, "text/plain", &format!("{fired}\n"))
         }
-        ("POST", "/wreck") => {
-            let (status, text) = if range.wreck(visitor) {
+        ("POST", path @ ("/wreck/engine" | "/wreck/supervisor")) => {
+            let victim = if path.ends_with("engine") { Victim::Engine } else { Victim::Supervisor };
+            let (status, text) = if range.wreck(visitor, victim) {
                 ("200 OK", "1\n")
             } else {
-                ("429 Too Many Requests", "One engine a second, please.\n")
+                ("429 Too Many Requests", "One process a second, please.\n")
             };
             respond(&mut stream, status, "text/plain", text)
         }

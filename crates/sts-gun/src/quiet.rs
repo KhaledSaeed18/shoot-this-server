@@ -1,15 +1,19 @@
 use std::ffi::c_int;
 
 unsafe extern "C" {
-    fn signal(number: c_int, handler: extern "C" fn(c_int)) -> usize;
+    fn signal(number: c_int, handler: usize) -> usize;
     fn _exit(code: c_int) -> !;
+    fn kill(process: c_int, number: c_int) -> c_int;
 }
 
 /// Bus error and bad system call have different numbers on each system.
 const DIFFERENT: [c_int; 2] = if cfg!(target_os = "macos") { [10, 12] } else { [7, 31] };
+const CHILD_ENDED: c_int = if cfg!(target_os = "macos") { 20 } else { 17 };
+const KILL: c_int = 9;
+const IGNORE: usize = 1;
 
 /// Makes a crash end the process at once. Otherwise the system may write a crash
-/// report for every engine that dies, thousands in one experiment.
+/// report for every process that dies, thousands in one experiment.
 pub fn die_quietly() {
     extern "C" fn leave(_: c_int) {
         // SAFETY: allowed in a signal handler, and it does not return.
@@ -18,6 +22,24 @@ pub fn die_quietly() {
     // Illegal instruction, trap, abort, arithmetic, bad address.
     for number in [4, 5, 6, 8, 11].into_iter().chain(DIFFERENT) {
         // SAFETY: the handler only calls `_exit`.
-        unsafe { signal(number, leave) };
+        unsafe { signal(number, leave as extern "C" fn(c_int) as usize) };
+    }
+}
+
+/// Lets the system clear away child processes that end, because this process
+/// will not ask what became of them.
+pub fn forget_children() {
+    // SAFETY: ignoring a signal runs no code.
+    unsafe { signal(CHILD_ENDED, IGNORE) };
+}
+
+/// Ends another process at once. Only for a caller that is never shot at: with
+/// one flipped bit in `process` this would hit somebody else.
+pub fn end_process(process: u32) {
+    // Zero and negative numbers mean whole groups of processes, and 1 is the
+    // system's own.
+    if let Ok(process @ 2..) = c_int::try_from(process) {
+        // SAFETY: sends a signal; no memory is involved.
+        unsafe { kill(process, KILL) };
     }
 }

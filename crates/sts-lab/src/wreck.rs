@@ -11,18 +11,18 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use sts_core::site::SITE;
 use sts_core::{Memory, Mirrored, Outcome, Plain, serve};
-use sts_crew::{Cause, Crew, Launcher, Part};
+use sts_crew::{Cause, Crew, Launcher, Part, Shooter, Target};
 
 /// Bits flipped in one engine's process. It has about seven million that matter.
-const SIZES: [u32; 5] = [1, 10, 100, 1_000, 10_000];
+pub const SIZES: [u32; 5] = [1, 10, 100, 1_000, 10_000];
 /// What the live range does: one wreck and one planned renewal every 50 requests.
-const LIVE_FLIPS: u32 = 10_000;
-const LIVE_REQUESTS: usize = 50;
+pub const LIVE_FLIPS: u32 = 10_000;
+pub const LIVE_REQUESTS: usize = 50;
 
 fn crew(memory: &'static str, engines: usize) -> Crew {
     let launcher = Launcher {
         program: std::env::current_exe().expect("this program has a path"),
-        memory,
+        memory: memory.into(),
         image: SITE.image.clone(),
         engines,
         // Alone, a silent engine can only be waited for, so do not wait long.
@@ -34,6 +34,7 @@ fn crew(memory: &'static str, engines: usize) -> Crew {
 /// A crew, its unhurt twin, and what has happened to them.
 struct Fight {
     crew: Crew,
+    shooter: Shooter,
     golden: Plain,
     asked: usize,
     wrong: u64,
@@ -43,18 +44,19 @@ struct Fight {
 impl Fight {
     fn new(memory: &'static str, engines: usize) -> Self {
         let golden = Plain::from_image(&SITE.image);
-        Fight { crew: crew(memory, engines), golden, asked: 0, wrong: 0, lost: 0 }
+        let crew = crew(memory, engines);
+        Fight { shooter: crew.shooter(), crew, golden, asked: 0, wrong: 0, lost: 0 }
     }
 
     /// One request, compared with the right answer. False if the server is gone,
     /// in which case a new one has taken over.
-    fn ask(&mut self, traffic: &[Vec<u8>], during: impl FnOnce(&mut Crew)) -> bool {
+    fn ask(&mut self, traffic: &[Vec<u8>], during: impl FnOnce(&mut Shooter)) -> bool {
         let request = &traffic[self.asked % traffic.len()];
         self.asked += 1;
         let Outcome::Reply(right) = serve(&mut self.golden, request) else {
             unreachable!("the unhurt server always answers")
         };
-        let reply = self.crew.ask_during(request, during);
+        let reply = self.crew.ask_once(0, request, || during(&mut self.shooter));
         if let Ok(reply) = &reply {
             self.wrong += u64::from(*reply != right);
         }
@@ -86,7 +88,7 @@ struct Tally {
 
 /// Three is enough to finish quickly without taking over the computer: every
 /// fight already keeps up to three engines busy.
-fn at_once<T: Send>(jobs: u64, job: impl Fn(u64) -> T + Sync) -> Vec<T> {
+pub fn at_once<T: Send>(jobs: u64, job: impl Fn(u64) -> T + Sync) -> Vec<T> {
     let workers = 3.min(jobs);
     let results = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
@@ -127,11 +129,12 @@ fn single(seed: u64, trials: u64, part: Part, flips: u32) -> Tally {
         for trial in (worker..trials).step_by(3) {
             let mut rng = trial_rng(seed ^ u64::from(flips) << 32 ^ (part as u64) << 60, trial);
             let victim = rng.below(3) as usize;
+            let target = Target::Engine(victim);
             let (delay, shot) = (Duration::from_micros(rng.below(200)), rng.next_u64());
-            fight.crew.aim(victim);
-            let mut alive = fight.ask(&traffic, |crew| {
+            fight.shooter.aim(target);
+            let mut alive = fight.ask(&traffic, |shooter| {
                 std::thread::sleep(delay);
-                crew.fire(victim, part, shot, flips);
+                shooter.fire(target, part, shot, flips);
             });
             tally.requests += 1;
             for _ in 1..traffic.len() {
@@ -171,8 +174,9 @@ fn storm(seed: u64, wrecks: u64, memory: &'static str, engines: usize) -> Tally 
             let hit_at = rng.below(LIVE_REQUESTS as u64) as usize;
             for i in 0..LIVE_REQUESTS {
                 if i == hit_at {
-                    fight.crew.aim(victim);
-                    fight.ask(&traffic, |crew| crew.fire(victim, Part::All, shot, LIVE_FLIPS));
+                    let target = Target::Engine(victim);
+                    fight.shooter.aim(target);
+                    fight.ask(&traffic, |s| s.fire(target, Part::All, shot, LIVE_FLIPS));
                 } else {
                     fight.ask(&traffic, |_| {});
                 }

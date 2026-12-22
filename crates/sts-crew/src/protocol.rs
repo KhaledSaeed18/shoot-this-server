@@ -4,24 +4,31 @@
 use std::io::{self, Read, Write};
 
 /// Orders to an engine. Answers repeat the order's kind and number.
+///
+/// A question comes with its key and seal; see [`proof`](crate::proof).
 pub const ASK: u8 = 1;
 pub const LOAD: u8 = 2;
-/// The state now, and the state before the last request.
-pub const IMAGE: u8 = 3;
+/// The state now, and the state before the last question.
+pub const STATE: u8 = 3;
 pub const BEFORE: u8 = 4;
-pub const RAW: u8 = 5;
-/// Finds everything in the process that can be hit, so that a later [`FIRE`]
-/// lands at once.
+/// Leave. No answer.
+pub const QUIT: u8 = 5;
+
+/// Orders that come through the gun line. Finding everything that can be hit
+/// comes first, so that the shots of [`FIRE`] then land at once.
 pub const AIM: u8 = 6;
-/// Damage on purpose: the whole process, arena bits, or silence. No answer.
 pub const FIRE: u8 = 7;
 pub const FLIP: u8 = 8;
 pub const FREEZE: u8 = 9;
+/// Everything the arena stores, for drawing.
+pub const RAW: u8 = 10;
 
 /// First byte of the answer to [`ASK`]. The fingerprint of the state comes next,
-/// then the reply or the reason for giving up.
+/// then the reply or the reason for giving up, and last the engine's proof.
 pub const REPLIED: u8 = 0;
 pub const CRASHED: u8 = 1;
+/// The question does not match its seal. Nothing was done.
+pub const REFUSED: u8 = 2;
 
 /// Longer than any honest message.
 const LONGEST: usize = 64 * 1024;
@@ -77,14 +84,6 @@ pub fn take(inbox: &mut Vec<u8>) -> io::Result<Option<Message>> {
     Ok(Some(Message { kind, number, body }))
 }
 
-/// A short fingerprint of an engine's state (FNV-1a), so that two engines can be
-/// compared without sending everything they hold.
-pub fn digest(image: &[u8]) -> u64 {
-    image.iter().fold(0xCBF2_9CE4_8422_2325, |hash, &byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,19 +92,19 @@ mod tests {
     fn messages_survive_the_trip() {
         let mut wire = Vec::new();
         write(&mut wire, ASK, 7, b"hello").unwrap();
-        write(&mut wire, RAW, 8, b"").unwrap();
+        write(&mut wire, STATE, 8, b"").unwrap();
         let mut inbox = wire[..10].to_vec();
         assert_eq!(take(&mut inbox).unwrap(), None, "half a message is not a message");
         inbox.extend(&wire[10..]);
         assert_eq!(take(&mut inbox).unwrap().unwrap().body, b"hello");
-        assert_eq!(take(&mut inbox).unwrap().unwrap().kind, RAW);
+        assert_eq!(take(&mut inbox).unwrap().unwrap().kind, STATE);
         assert_eq!(take(&mut inbox).unwrap(), None);
         let mut wire = wire.as_slice();
         assert_eq!(
             read(&mut wire).unwrap(),
             Message { kind: ASK, number: 7, body: b"hello".into() }
         );
-        assert_eq!(read(&mut wire).unwrap(), Message { kind: RAW, number: 8, body: vec![] });
+        assert_eq!(read(&mut wire).unwrap(), Message { kind: STATE, number: 8, body: vec![] });
         assert!(read(&mut wire).is_err());
     }
 

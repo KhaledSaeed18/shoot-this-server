@@ -5,6 +5,7 @@ mod bench;
 mod campaign;
 mod siege;
 mod stats;
+mod topple;
 mod traffic;
 mod wreck;
 
@@ -16,6 +17,7 @@ sts-lab <experiment> [--seed N] [--trials N]
   campaign   one flip per run at a random moment, sorted by what it did
   siege      steady fire with regular repairs, until something breaks
   wreck      real engine processes destroyed in the middle of their work
+  topple     the same for the supervisor, and then for all processes
   bench      what the protection costs in speed
 ";
 
@@ -32,6 +34,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("campaign") => campaign::report(seed, option(args, "--trials", 10_000)?),
         Some("siege") => siege::report(seed, option(args, "--trials", 200)?),
         Some("wreck") => wreck::report(seed, option(args, "--trials", 10_000)?),
+        Some("topple") => topple::report(seed, option(args, "--trials", 10_000)?),
         Some("bench") => bench::report(),
         _ => return Err(HELP.into()),
     }
@@ -39,7 +42,8 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    // The `wreck` experiment starts this same program again as an engine.
+    // Some experiments start this same program again, as an engine or a
+    // supervisor.
     sts_crew::run_if_asked();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {

@@ -1,23 +1,46 @@
-//! One server run by several separate engine processes, normally three.
+//! One server run by several separate processes, any of which may be destroyed.
 //!
-//! Every request goes to all of them. The supervisor passes on an answer only
-//! when most engines agree on both the reply and the state they ended up in. An
-//! engine that disagrees, dies or goes silent is killed, and a new one continues
-//! from the state its peers agree on.
+//! Every request goes to three **engines**. A **supervisor** passes on an answer
+//! only when most of them agree on both the reply and the state they ended up in.
+//! An engine that disagrees, dies or goes silent is replaced by a new one that
+//! continues from the state its peers agree on.
 //!
-//! So any one of three engines may be destroyed at any moment: its arena, its
-//! interpreter's working memory, its stack, its heap and, on Linux, its machine
-//! code. The supervisor itself is
-//! trusted. It lives in `supervisor.rs` and `protocol.rs` and nowhere else.
+//! There are two ways to use this:
 //!
-//! A crew of one has nobody to disagree with. It is what the unprotected server
-//! runs on, so that both servers can be hurt in the same way.
+//! - [`Crew`]: the supervisor is part of the calling program, which must be
+//!   trusted. Only the engines can be hit.
+//! - [`Server`]: the supervisor is a process of its own and can be hit too. It
+//!   keeps nothing that cannot be found again. Only the caller must be trusted:
+//!   it starts another supervisor when one dies, and accepts an answer only if
+//!   two engines vouch for it.
+//!
+//! [`Shooter`] does the damage, through a line of its own into each process.
 
 mod engine;
-mod harm;
+mod nest;
+mod outside;
+mod proof;
 mod protocol;
+mod serve;
+mod shooter;
+mod state;
 mod supervisor;
 
-pub use engine::run_if_asked;
+pub use outside::{Gone, Report, Server};
+pub use proof::{check, seal};
+pub use shooter::{Shooter, Target};
 pub use sts_gun::Part;
 pub use supervisor::{Cause, Crew, Launcher, Lost, Replaced};
+
+/// Call this first in `main`. If this program was started as an engine or a
+/// supervisor, it works until it is told to stop and never returns.
+pub fn run_if_asked() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = match args[..] {
+        [engine::ENGINE, memory, place, pid_file] => engine::run(memory, place, pid_file.as_ref()),
+        [serve::SUPERVISOR, memory, folder] => serve::run(memory, folder.as_ref()),
+        _ => return,
+    };
+    std::process::exit(i32::from(result.is_err()));
+}

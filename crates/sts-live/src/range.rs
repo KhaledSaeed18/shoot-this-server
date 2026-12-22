@@ -21,7 +21,7 @@ const ROUND: Duration = Duration::from_millis(20);
 /// the protected server's life ten thousand times.
 const EVERYONE: Rule = Rule { rate: 100.0, burst: 200.0 };
 const ONE_VISITOR: Rule = Rule { rate: 20.0, burst: 50.0 };
-/// Engines wrecked per second.
+/// Processes wrecked per second.
 const WRECKS: Rule = Rule { rate: 1.0, burst: 1.0 };
 const WRECKS_EACH: Rule = Rule { rate: 0.5, burst: 2.0 };
 const QUESTIONS: Rule = Rule { rate: 5.0, burst: 20.0 };
@@ -30,6 +30,15 @@ const MOST_WATCHERS: usize = 400;
 pub enum Side {
     Unprotected,
     Protected,
+}
+
+/// What a visitor can wreck.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Victim {
+    /// One engine of each server.
+    Engine,
+    /// Only the protected server has one.
+    Supervisor,
 }
 
 pub enum Answer {
@@ -46,8 +55,7 @@ struct State {
     protected: Contestant<Mirrored>,
     /// Shots waiting for the next round.
     pending: u32,
-    /// Whether an engine of each server is about to be wrecked.
-    pending_wreck: bool,
+    pending_wreck: Option<Victim>,
     shots: u64,
     everyone: Bucket,
     shooters: PerVisitor,
@@ -75,10 +83,10 @@ impl Range {
         Ok(Range {
             state: Mutex::new(State {
                 rng: Rng::new(since_1970),
-                unprotected: Contestant::new("unprotected", 1, program)?,
-                protected: Contestant::new("protected", 3, program)?,
+                unprotected: Contestant::bare("unprotected", program)?,
+                protected: Contestant::guarded("protected", program)?,
                 pending: 0,
-                pending_wreck: false,
+                pending_wreck: None,
                 shots: 0,
                 everyone: Bucket::new(EVERYONE, now),
                 shooters: PerVisitor::new(ONE_VISITOR),
@@ -105,13 +113,15 @@ impl Range {
         granted
     }
 
-    /// Wrecks one engine of each server in the next round, if allowed.
-    pub fn wreck(&self, visitor: IpAddr) -> bool {
+    /// Wrecks something in the next round, if allowed.
+    pub fn wreck(&self, visitor: IpAddr, victim: Victim) -> bool {
         let now = Instant::now();
         let mut state = self.state();
         let own = state.wreckers.take(visitor, 1, now);
         let granted = state.wrecks.take(own, WRECKS, now) > 0;
-        state.pending_wreck |= granted;
+        if granted {
+            state.pending_wreck = Some(victim);
+        }
         granted
     }
 
@@ -182,9 +192,13 @@ impl Range {
             state.protected.shoot(&mut state.rng);
         }
         // Last, so that the damage lands while the engines answer.
-        if std::mem::take(&mut state.pending_wreck) {
-            state.unprotected.wreck(&mut state.rng);
-            state.protected.wreck(&mut state.rng);
+        match state.pending_wreck.take() {
+            Some(Victim::Engine) => {
+                state.unprotected.wreck(&mut state.rng);
+                state.protected.wreck(&mut state.rng);
+            }
+            Some(Victim::Supervisor) => state.protected.wreck_supervisor(&mut state.rng),
+            None => {}
         }
         state.unprotected.ask(request, true);
         state.protected.ask(request, true);

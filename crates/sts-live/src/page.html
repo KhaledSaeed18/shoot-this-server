@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Shoot this server</title>
-<meta name="description" content="Flip random bits in the memory of two live web servers, or wreck a whole engine. One of them repairs itself.">
+<meta name="description" content="Flip random bits in the memory of two live web servers, or wreck a whole process. One of them repairs itself.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23224a86'/%3E%3Ccircle cx='8' cy='8' r='4' fill='%23f0422a'/%3E%3C/svg%3E">
 <style>
   :root {
@@ -40,6 +40,10 @@
   }
   .lane h2 { font: 700 2.125rem/1 var(--narrow); }
   .state { min-height: 4.6em; margin-top: .4rem; text-wrap: pretty; }
+  .supervisor { margin-top: .6rem; padding: .5rem .8rem .45rem; background: var(--sheet); }
+  .supervisor strong { font: 700 1.25rem/1.1 var(--narrow); margin-right: .35rem; }
+  .supervisor.rebuilt { animation: patch 2.2s ease-out; }
+  .lane[data-health="stopped"] .supervisor { background: #d5dcdb; }
   .engines { display: flex; gap: .75rem; margin-top: .75rem; }
   .engine { flex: 1 1 0; min-width: 0; }
   .engine h3 { font: 700 1.375rem/1.1 var(--narrow); }
@@ -90,7 +94,7 @@
   button.many:hover { background: #24394a; }
   button:active { transform: translateY(2px); }
   :focus-visible { outline: 3px solid var(--patch); outline-offset: 3px; }
-  #tally { min-width: 15rem; font-size: 1rem; font-variant-numeric: tabular-nums; }
+  #tally { min-width: 15rem; text-align: center; font-size: 1rem; font-variant-numeric: tabular-nums; }
 
   .key { display: flex; flex-wrap: wrap; gap: .3rem 1.4rem; padding: 0; margin-top: 2.25rem; list-style: none; }
   .key li { display: flex; align-items: center; gap: .5rem; }
@@ -105,16 +109,17 @@
   code { font: .9em ui-monospace, "SF Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
 
   @media (prefers-reduced-motion: reduce) {
-    .engine.rebuilt .sheet { animation: none; background: var(--patch); }
+    .engine.rebuilt .sheet, .supervisor.rebuilt { animation: none; background: var(--patch); }
   }
   @media (max-width: 46rem) {
     .lanes { grid-template-columns: minmax(0, 1fr); }
     .state { min-height: 0; }
     .engines { gap: .4rem; }
     .engine p { font-size: .8125rem; min-height: 4.05em; }
-    button { font-size: 1.5rem; padding-inline: .9rem; }
-    .trigger { gap: .5rem .6rem; }
-    #tally { min-width: 0; width: 100%; text-align: center; }
+    body { padding-bottom: 11rem; }
+    button { font-size: 1.3125rem; padding-inline: .4rem; }
+    .trigger { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem .6rem; }
+    #tally { grid-column: 1 / -1; }
   }
 </style>
 
@@ -122,7 +127,7 @@
   <header>
     <h1>Shoot this server</h1>
     <p class="lede">Two small web servers are running in the memory drawn below. Shoot to flip random
-      bits in it, or wreck a whole engine. Only one server can repair itself.</p>
+      bits in it, or wreck a whole program. Only one server can repair itself.</p>
   </header>
 
   <div class="lanes">
@@ -135,6 +140,7 @@
     <section class="lane" id="protected" aria-labelledby="t2">
       <h2 id="t2">Repairs itself</h2>
       <p class="state" role="status">Connecting to the range.</p>
+      <p class="supervisor"><strong>Supervisor</strong> <span></span></p>
       <div class="engines"></div>
       <div class="reply"><p>What it answers right now</p><pre></pre></div>
     </section>
@@ -153,9 +159,15 @@
       here<span id="code" hidden>, and that includes its own machine code</span>. That almost always
       kills it. The unprotected server has one engine, so it goes down. In the other, a new engine
       continues from what the remaining ones agree on. A client never notices.</p>
+    <h2>And the supervisor?</h2>
+    <p>It passes each request to all three engines, compares what they say, and replaces the ones
+      that are wrong. You can wreck it the same way. It keeps nothing of its own, so the next one
+      asks the engines and carries on. An answer counts only if two engines vouch for it, so a
+      damaged supervisor cannot slip in a wrong page.</p>
     <h2>Is it unbreakable?</h2>
-    <p>No. Losing all three engines at the same moment stops it. The supervisor that compares the
-      engines is also out of your reach.</p>
+    <p>No. Losing all three engines at the same moment wipes its memory. And something has to start
+      new supervisors and check who vouched for an answer. That small program, and the operating
+      system below it, are out of your reach.</p>
     <h2>Can I ask it something myself?</h2>
     <p>Yes. Open <a href="protected/visits">the protected visit counter</a> or
       <a href="unprotected/visits">the unprotected one</a>. A damaged page is blocked before it
@@ -168,7 +180,8 @@
 <div class="trigger">
   <button id="one">Shoot</button>
   <button id="many" class="many">Shoot 25 times</button>
-  <button id="wreck" class="many">Wreck an engine</button>
+  <button id="engine" class="many">Wreck an engine</button>
+  <button id="supervisor" class="many">Wreck the supervisor</button>
   <span id="tally" role="status"></span>
 </div>
 
@@ -188,6 +201,8 @@ const REGIONS = {
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 const number = new Intl.NumberFormat('en');
 const count = (n, one, many) => `${number.format(n)} ${n === 1 ? one : many}`;
+
+const milliseconds = (n) => `${n < 10 ? n : Math.round(n)} ms`;
 
 const REBUILT = {
   'outvoted': 'It disagreed with the others.',
@@ -246,7 +261,7 @@ class Sheet {
     if (engine.replaced) {
       const [why, took] = engine.replaced;
       this.until = now + 5000;
-      this.note.textContent = `${REBUILT[why]} Rebuilt in ${took < 10 ? took : Math.round(took)} ms.`;
+      this.note.textContent = `${REBUILT[why]} Rebuilt in ${milliseconds(took)}.`;
       this.root.classList.remove('rebuilt');
       this.root.offsetWidth;    // Restarts the animation.
       this.root.classList.add('rebuilt');
@@ -345,6 +360,7 @@ class Lane {
     this.state = this.root.querySelector('.state');
     this.pre = this.root.querySelector('pre');
     this.repairs = id === 'protected';
+    this.supervisor = this.root.querySelector('.supervisor');
     this.sheets = [];
   }
 
@@ -357,6 +373,13 @@ class Lane {
 
   update(side) {
     side.engines.forEach((engine, i) => this.sheets[i].update(engine, side.fresh));
+    if (side.supervisor !== null) {
+      this.until = performance.now() + 5000;
+      this.note(`It was wrecked. The next one took over in ${milliseconds(side.supervisor)}.`);
+      this.supervisor.classList.remove('rebuilt');
+      this.supervisor.offsetWidth;    // Restarts the animation.
+      this.supervisor.classList.add('rebuilt');
+    }
     this.show(side);
   }
 
@@ -364,8 +387,17 @@ class Lane {
     this.root.dataset.health = side.health;
     this.state.textContent = this.sentence(side);
     for (const sheet of this.sheets) sheet.status(side.health);
+    if (this.supervisor && !(this.until > performance.now())) {
+      this.supervisor.classList.remove('rebuilt');
+      this.note(side.health === 'stopped' ? 'Stopped.' : 'Compares the engines. A new one takes over every second.');
+    }
     if (side.shown) this.shown = side.shown;
     this.reply(side.health);
+  }
+
+  note(text) {
+    const note = this.supervisor.querySelector('span');
+    if (note.textContent !== text) note.textContent = text;
   }
 
   sentence(s) {
@@ -376,7 +408,8 @@ class Lane {
       const did = [
         s.hits && `taken ${count(s.hits, 'hit', 'hits')}`,
         s.rebuilt && `rebuilt ${count(s.rebuilt, 'engine', 'engines')}`,
-      ].filter(Boolean).join(' and ');
+        s.supervisors && `replaced ${count(s.supervisors, 'supervisor', 'supervisors')}`,
+      ].filter(Boolean).join(', ').replace(/, ([^,]*)$/, ' and $1');
       if (!did) return `Working. Nobody has hurt it yet.${times}`;
       return `Working. It has ${did}.${times || ' It has never broken.'}`;
     }
@@ -454,7 +487,9 @@ async function send(order, tooFast) {
 const RELOADING = 'Reloading. Wait a second.';
 document.getElementById('one').onclick = () => send('shoot?n=1', RELOADING);
 document.getElementById('many').onclick = () => send('shoot?n=25', RELOADING);
-document.getElementById('wreck').onclick = () => send('wreck', 'One engine at a time. Wait a second.');
+for (const victim of ['engine', 'supervisor']) {
+  document.getElementById(victim).onclick = () => send(`wreck/${victim}`, 'One at a time. Wait a second.');
+}
 
 document.getElementById('key').append(...[
   ...Object.entries(REGIONS).filter(([k]) => k !== 'padding').map(([, [name, colour]]) => [name, colour]),
