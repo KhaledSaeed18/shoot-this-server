@@ -44,6 +44,21 @@ fn causes(crew: &mut Crew) -> Vec<(usize, Cause)> {
     crew.take_replaced().into_iter().map(|r| (r.engine, r.cause)).collect()
 }
 
+/// A failed start is survived without a word, so it must be looked for.
+#[test]
+fn engines_always_start() {
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                let mut crew = crew(Mirrored::NAME, 1);
+                for i in 0..500 {
+                    crew.start_over().unwrap_or_else(|e| panic!("start {i}: {e}"));
+                }
+            });
+        }
+    });
+}
+
 #[test]
 fn unhurt_engines_agree_and_stay() {
     let (mut crew, mut golden) = (crew(Mirrored::NAME, 3), Golden::new());

@@ -60,10 +60,13 @@ impl Engine {
         let mut engine = Engine { child, line, inbox: Vec::new() };
         engine.send(protocol::LOAD, 0, image)?;
         let loaded = engine.wait(protocol::LOAD, 0, Instant::now() + STARTING);
-        if loaded.as_deref() != Ok(protocol::digest(image).to_le_bytes().as_slice()) {
-            return Err(io::Error::other("a new engine did not load its state"));
+        if loaded.as_deref() == Ok(protocol::digest(image).to_le_bytes().as_slice()) {
+            return Ok(engine);
         }
-        Ok(engine)
+        let _ = engine.child.kill();
+        let end = engine.child.wait()?;
+        let what = loaded.map_or_else(|cause| format!("{cause:?}"), |_| "wrong state".into());
+        Err(io::Error::other(format!("a new engine did not start: {what}, {end}")))
     }
 
     pub(crate) fn send(&mut self, kind: u8, number: u32, body: &[u8]) -> io::Result<()> {
