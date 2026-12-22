@@ -117,6 +117,18 @@ fn healthy_engines_outlast_a_long_row_of_bad_supervisors() {
 }
 
 #[test]
+fn supervisors_come_and_go_even_if_nobody_asks() {
+    let mut server = server();
+    std::thread::sleep(Duration::from_millis(3500));
+    let reports = server.reports();
+    assert!(reports.len() >= 2, "{reports:?}");
+    assert!(reports.iter().all(|r| matches!(r, Report::Replaced(_))), "{reports:?}");
+    server.shooter().freeze(Target::Supervisor);
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(restarts(&mut server), 1);
+}
+
+#[test]
 fn a_supervisor_that_is_ruined_is_replaced() {
     let (mut server, mut golden) = (server(), Golden::new());
     let mut shooter = server.shooter();

@@ -238,10 +238,16 @@ impl Crew {
         Ok(crew)
     }
 
-    /// Takes over the engines in `folder` from a supervisor that is gone. If none of
-    /// them is alive it returns true, and [`start_over`](Self::start_over) must come
-    /// next. Fails if they are, but it cannot be proven which state is right.
-    pub(crate) fn adopt(launcher: Launcher, folder: &Path) -> io::Result<(Self, bool)> {
+    /// Starts a new server in `folder`, which must be empty.
+    pub(crate) fn begin(launcher: Launcher, folder: &Path) -> io::Result<Self> {
+        let mut crew = Self::empty(launcher, folder.into(), false)?;
+        crew.start_over()?;
+        Ok(crew)
+    }
+
+    /// Takes over the engines in `folder` from a supervisor that is gone. Fails if none
+    /// is alive, or if it cannot be proven which state is right.
+    pub(crate) fn adopt(launcher: Launcher, folder: &Path) -> io::Result<Self> {
         let mut crew = Self::empty(launcher, folder.into(), false)?;
         // Oldest first, so the newest in each place stays.
         for (place, name) in nest::engines(folder)? {
@@ -249,9 +255,6 @@ impl Crew {
                 *engine = Engine::find(folder, name).ok();
                 crew.gone[place] = engine.is_none().then(|| (Cause::Died, Instant::now()));
             }
-        }
-        if crew.engines.iter().all(Option::is_none) {
-            return Ok((crew, true));
         }
         let mut noted = [0; 8];
         let _ = crew.note.read_exact_at(&mut noted, 0);
@@ -269,7 +272,7 @@ impl Crew {
         crew.agree(fingerprint(&state).ok_or_else(|| io::Error::other("a damaged state"))?);
         crew.dismiss_unless(protocol::STATE, &answers, |theirs| *theirs == state);
         crew.refill(&state);
-        Ok((crew, false))
+        Ok(crew)
     }
 
     fn empty(launcher: Launcher, folder: PathBuf, owner: bool) -> io::Result<Self> {

@@ -18,20 +18,23 @@ use std::os::fd::AsFd;
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::parent_id;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use sts_core::site::SITE;
 use sts_gun::Gun;
 
 /// The argument that turns a program into a supervisor. The memory kind of its
-/// engines and the folder where to find them follow.
+/// engines, the folder where to find them, and what to do there follow.
 pub const SUPERVISOR: &str = "--sts-supervisor";
+/// Start a new server, or go on with the engines that are there. Only the outside may
+/// decide this. A supervisor that was hit while it looked for the engines could
+/// believe that there are none, and throw the memory away.
+pub const BEGIN: &str = "begin";
+pub const GO_ON: &str = "go-on";
 pub const ENGINES: usize = 3;
-/// What it tells the outside, besides what it replaced: it started a server that
-/// remembers nothing; it is about to serve; it ends as planned.
-pub const NEW: &str = "new";
+/// What it tells the outside, besides what it replaced: it is about to serve; it ends
+/// as planned.
 pub const READY: &str = "ready";
 pub const DONE: &str = "done";
 /// It ends because it can do nothing with the engines.
@@ -47,7 +50,7 @@ const LONGEST_HEAD: usize = 8 * 1024;
 /// Set by an experiment to see what a supervisor that hangs does to the server.
 static FROZEN: AtomicBool = AtomicBool::new(false);
 
-pub fn run(memory: &str, folder: &Path) -> io::Result<()> {
+pub fn run(memory: &str, folder: &Path, task: &str) -> io::Result<()> {
     let born = Instant::now();
     sts_gun::die_quietly();
     sts_gun::forget_children();
@@ -64,7 +67,7 @@ pub fn run(memory: &str, folder: &Path) -> io::Result<()> {
         }
         true
     });
-    listen(gun_line, &Arc::new(AtomicU32::new(0)), ready, hits);
+    listen(gun_line, ready, hits);
     started.recv().map_err(io::Error::other)?;
     sts_gun::disarm()?;
 
@@ -75,22 +78,29 @@ pub fn run(memory: &str, folder: &Path) -> io::Result<()> {
         engines: ENGINES,
         patience: PATIENCE,
     };
-    let (mut crew, new) = Crew::adopt(launcher, folder).inspect_err(|_| say(LOST))?;
-    if new {
-        // Said first. If this supervisor dies halfway, the next one may find new
-        // engines and take them for old ones.
-        say(NEW);
-        crew.start_over()?;
-    }
+    let mut crew = match task {
+        BEGIN => Crew::begin(launcher, folder)?,
+        _ => Crew::adopt(launcher, folder).inspect_err(|_| say(LOST))?,
+    };
     say(READY);
     loop {
         report(&mut crew);
+        while FROZEN.load(Ordering::Relaxed) {
+            std::thread::park();
+        }
         if born.elapsed() >= LIFE {
             let second = UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
             crew.renew(second as usize % ENGINES).map_err(|_| lost())?;
             report(&mut crew);
             say(DONE);
             return Ok(());
+        }
+        // To end on time even if nobody calls.
+        match sts_gun::wait_for_caller(&port, LIFE / 10) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) if is_silence(&e) => continue,
+            Err(e) => return Err(e),
         }
         let (client, _) = port.accept()?;
         // An error here means the client left. Its answer is kept, in case it
@@ -104,11 +114,14 @@ pub fn run(memory: &str, folder: &Path) -> io::Result<()> {
             }
         }
         drop(client);
-        while FROZEN.load(Ordering::Relaxed) {
-            std::thread::park();
-        }
         crew.heal().map_err(|_| lost())?;
     }
+}
+
+/// Whether nothing is wrong, except that nobody said anything in time.
+pub fn is_silence(e: &io::Error) -> bool {
+    use io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+    matches!(e.kind(), WouldBlock | TimedOut | Interrupted)
 }
 
 /// Nobody would ever end this process if the outside is gone.

@@ -1,15 +1,32 @@
-use std::ffi::c_int;
+use std::ffi::{c_int, c_short};
+use std::io;
+use std::os::fd::{AsFd, AsRawFd};
+use std::time::Duration;
+
+#[cfg(target_os = "macos")]
+type Count = std::ffi::c_uint;
+#[cfg(not(target_os = "macos"))]
+type Count = std::ffi::c_ulong;
+
+#[repr(C)]
+struct Watched {
+    fd: c_int,
+    wanted: c_short,
+    happened: c_short,
+}
 
 unsafe extern "C" {
     fn signal(number: c_int, handler: usize) -> usize;
     fn _exit(code: c_int) -> !;
     fn kill(process: c_int, number: c_int) -> c_int;
+    fn poll(watched: *mut Watched, count: Count, milliseconds: c_int) -> c_int;
 }
 
 /// Bus error and bad system call have different numbers on each system.
 const DIFFERENT: [c_int; 2] = if cfg!(target_os = "macos") { [10, 12] } else { [7, 31] };
 const CHILD_ENDED: c_int = if cfg!(target_os = "macos") { 20 } else { 17 };
 const KILL: c_int = 9;
+const READABLE: c_short = 1;
 const IGNORE: usize = 1;
 
 /// Makes a crash end the process at once. Otherwise the system may write a crash
@@ -31,6 +48,19 @@ pub fn die_quietly() {
 pub fn forget_children() {
     // SAFETY: ignoring a signal runs no code.
     unsafe { signal(CHILD_ENDED, IGNORE) };
+}
+
+/// Whether somebody calls within `limit`. A time limit on the socket itself would be
+/// simpler, but macOS ignores it when waiting for a caller.
+pub fn wait_for_caller(port: &impl AsFd, limit: Duration) -> io::Result<bool> {
+    let mut port = Watched { fd: port.as_fd().as_raw_fd(), wanted: READABLE, happened: 0 };
+    let limit = c_int::try_from(limit.as_millis()).unwrap_or(c_int::MAX);
+    // SAFETY: points to one entry that outlives the call.
+    match unsafe { poll(&raw mut port, 1, limit) } {
+        0 => Ok(false),
+        1.. => Ok(true),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 /// Ends another process at once. Only for a caller that is never shot at: with

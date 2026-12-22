@@ -4,7 +4,7 @@
 
 use crate::nest;
 use crate::proof::{check, seal};
-use crate::serve::{DONE, ENGINES, LOST, NEW, READY, SUPERVISOR};
+use crate::serve::{BEGIN, DONE, ENGINES, GO_ON, LOST, READY, SUPERVISOR, is_silence};
 use crate::shooter::{self, Shooter};
 use crate::supervisor::{Cause, Replaced};
 use std::io::{self, Read, Write};
@@ -19,8 +19,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// A supervisor that says nothing for this long is replaced.
+/// A supervisor that leaves a question unanswered for this long is replaced.
 const PATIENCE: Duration = Duration::from_secs(1);
+/// So is one that lives longer than this. They should all end after one second.
+const LONGEST_LIFE: Duration = Duration::from_secs(5);
 /// The very first start may have to wait for a busy computer.
 const STARTING: Duration = Duration::from_secs(20);
 /// After this many supervisors that could do nothing with the engines, and this much
@@ -38,11 +40,11 @@ const PAUSE: Duration = Duration::from_millis(20);
 /// More than any honest answer, and more than a supervisor has to tell in its life.
 const LONGEST: usize = 64 * 1024;
 
-/// What the supervisor told. It may be damaged, so none of this is certain.
 #[derive(Clone, Copy, Debug)]
 pub enum Report {
-    /// It started a server that remembers nothing.
+    /// All engines were lost. A new server starts, and remembers nothing.
     New,
+    /// The supervisor told this. It may be damaged, so it is not certain.
     Replaced(Replaced),
     /// A supervisor ended before its time, and this long after that another was
     /// ready.
@@ -54,9 +56,6 @@ pub enum Report {
 pub struct Gone;
 
 /// A server on a real port, of which every process may be destroyed.
-///
-/// Somebody must [`ask`](Self::ask) from time to time. That is what finds out that
-/// a supervisor hangs.
 pub struct Server {
     folder: PathBuf,
     address: SocketAddr,
@@ -137,8 +136,6 @@ impl Server {
             drop(now);
             std::thread::sleep(Duration::from_millis(1));
         }
-        // Every server is new once. After this, the news means that it forgot
-        // everything.
         server.reports.try_iter().for_each(drop);
         Ok(server)
     }
@@ -234,6 +231,9 @@ struct Keeper {
 
 impl Keeper {
     fn run(self) {
+        // Until the first supervisor of a new server is ready, there is nothing to
+        // lose, and half a crew would only confuse the next one.
+        let mut new = true;
         let (mut lost, mut failing) = (0, None);
         let mut broken = None;
         loop {
@@ -242,7 +242,7 @@ impl Keeper {
                 if now.stop {
                     return;
                 }
-                let (supervisor, told) = self.launch().unzip();
+                let (supervisor, told) = self.launch(if new { BEGIN } else { GO_ON }).unzip();
                 *now = Now { supervisor, count: now.count + 1, ..Now::default() };
                 told
             };
@@ -253,6 +253,7 @@ impl Keeper {
                 if let Some(mut supervisor) = now.supervisor.take() {
                     let _ = supervisor.wait();
                 }
+                new &= !now.ready && !now.useful;
                 (now.useful, now.lost)
             };
             if !planned {
@@ -272,12 +273,16 @@ impl Keeper {
             }
             // The supervisor must not end processes itself, so its leftovers are
             // cleared away here.
-            nest::sweep(&self.folder, hopeless);
+            let any_left = nest::sweep(&self.folder, hopeless || new);
+            if (hopeless || !any_left) && !new {
+                new = true;
+                let _ = self.say.send(Report::New);
+            }
         }
     }
 
     /// The new supervisor, and the line on which it tells what happens.
-    fn launch(&self) -> Option<(Child, UnixStream)> {
+    fn launch(&self, task: &str) -> Option<(Child, UnixStream)> {
         clean(&self.port);
         clean(&self.gun_line);
         let _alone = nest::one_at_a_time();
@@ -286,6 +291,7 @@ impl Keeper {
         let supervisor = Command::new(&self.program)
             .args([SUPERVISOR, &self.memory])
             .arg(&self.folder)
+            .arg(task)
             .env_clear()
             // Kept open here too, so callers wait in line while there is no
             // supervisor, instead of being refused.
@@ -300,10 +306,11 @@ impl Keeper {
     /// Passes on what a supervisor tells, until it ends. Returns whether it ended as
     /// planned. `broken` is since when there has been none.
     fn listen(&self, mut told: UnixStream, broken: &mut Option<Instant>) -> bool {
+        let born = Instant::now();
         let (mut heard, mut text, mut buffer) = (0, Vec::new(), [0; 1024]);
         // A ruined one may never stop talking. After this much nobody listens any
         // more, and it is replaced.
-        while heard < LONGEST {
+        while heard < LONGEST && born.elapsed() < LONGEST_LIFE {
             match told.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(n) => {
@@ -335,11 +342,6 @@ impl Keeper {
         }
         false
     }
-}
-
-fn is_silence(e: &io::Error) -> bool {
-    use io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
-    matches!(e.kind(), WouldBlock | TimedOut | Interrupted)
 }
 
 /// Every supervisor gets the same sockets, and their settings with them. Without this,
@@ -382,7 +384,6 @@ fn call(address: SocketAddr, question: &[u8]) -> io::Result<Vec<u8>> {
 fn understand(line: &[u8]) -> Option<Report> {
     let words: Vec<&str> = std::str::from_utf8(line).ok()?.split(' ').collect();
     match words[..] {
-        [NEW] => Some(Report::New),
         ["replaced", engine, cause, took] => Some(Report::Replaced(Replaced {
             engine: engine.parse().ok().filter(|&e| e < ENGINES)?,
             cause: Cause::from_name(cause)?,
@@ -398,7 +399,6 @@ mod tests {
 
     #[test]
     fn nonsense_reports_are_ignored() {
-        assert!(matches!(understand(b"new"), Some(Report::New)));
         let Some(Report::Replaced(r)) = understand(b"replaced 2 died 1400") else { panic!() };
         assert_eq!((r.engine, r.cause), (2, Cause::Died));
         for line in [&b"replaced 9 died 1"[..], b"replaced 1 bored 1", b"replaced", b"\xFF", b""] {

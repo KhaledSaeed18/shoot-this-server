@@ -13,7 +13,6 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 use sts_core::{Memory, Mirrored, Outcome, Plain, Rng, Secded, Voted, serve};
@@ -22,7 +21,9 @@ use sts_gun::{Gun, Part};
 /// The argument that turns a program into an engine. The memory kind, the place in
 /// the crew and the file for the process number follow.
 pub const ENGINE: &str = "--sts-engine";
-/// An engine that nobody calls any more leaves after this long.
+/// An engine that hears nothing for this long leaves. A supervisor speaks to each at
+/// least once a second. Whether somebody is still on the line does not count, because
+/// the system does not always tell when a caller has died.
 const ABANDONED: Duration = Duration::from_secs(30);
 
 pub fn run(memory: &str, place: &str, pid_file: &Path) -> io::Result<()> {
@@ -50,23 +51,22 @@ fn run_with<M: Memory>(place: usize, pid_file: &Path) -> io::Result<()> {
     let (ready, started) = channel();
     let (pass_on, jobs) = channel();
     let orders = pass_on.clone();
-    let callers = Arc::new(AtomicU32::new(0));
     let name = pid_file.file_stem().unwrap_or_default().to_owned();
-    listen(line, &callers, ready.clone(), move |order, back| {
+    listen(line, ready.clone(), move |order, back| {
         if order.kind == protocol::LEAVE && order.body == name.as_encoded_bytes() {
             std::process::exit(0);
         }
         !protocol::is_harmless(order.kind) || orders.send((order, back)).is_ok()
     });
     let hits = take_hits(gun, move |order, back| pass_on.send((order, back)).is_ok());
-    listen(gun_line, &callers, ready, hits);
+    listen(gun_line, ready, hits);
     // Nobody knows what a ruined process will ask of the system, so from here on
     // it can ask for almost nothing.
     for _ in 0..2 {
         started.recv().map_err(io::Error::other)?;
     }
     sts_gun::cage()?;
-    work::<M>(place, &jobs, &callers);
+    work::<M>(place, &jobs);
     Ok(())
 }
 
@@ -75,23 +75,19 @@ fn run_with<M: Memory>(place: usize, pid_file: &Path) -> io::Result<()> {
 /// middle of a request.
 pub fn listen(
     line: UnixListener,
-    callers: &Arc<AtomicU32>,
     ready: Sender<()>,
     mut on: impl FnMut(Message, Arc<File>) -> bool + Send + 'static,
 ) {
-    let callers = Arc::clone(callers);
     std::thread::spawn(move || {
         let _ = ready.send(());
         loop {
             let Ok((caller, _)) = line.accept() else { std::process::exit(1) };
             let caller = Arc::new(File::from(OwnedFd::from(caller)));
-            callers.fetch_add(1, Ordering::Relaxed);
             while let Ok(order) = protocol::read(&mut &*caller) {
                 if !on(order, Arc::clone(&caller)) {
                     std::process::exit(1);
                 }
             }
-            callers.fetch_sub(1, Ordering::Relaxed);
         }
     });
 }
@@ -137,15 +133,9 @@ struct Worker<M> {
     before: Vec<u8>,
 }
 
-fn work<M: Memory>(place: usize, jobs: &Receiver<Job>, callers: &AtomicU32) {
+fn work<M: Memory>(place: usize, jobs: &Receiver<Job>) {
     let mut worker: Option<Worker<M>> = None;
-    loop {
-        let Ok((order, back)) = jobs.recv_timeout(ABANDONED) else {
-            if callers.load(Ordering::Relaxed) == 0 {
-                return;
-            }
-            continue;
-        };
+    while let Ok((order, back)) = jobs.recv_timeout(ABANDONED) {
         let body = match (order.kind, &mut worker) {
             // Only once, so that nobody can make it forget.
             (protocol::LOAD, None) => {

@@ -39,7 +39,7 @@ pub fn run_if_asked() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
         [engine::ENGINE, memory, place, pid_file] => engine::run(memory, place, pid_file.as_ref()),
-        [serve::SUPERVISOR, memory, folder] => serve::run(memory, folder.as_ref()),
+        [serve::SUPERVISOR, memory, folder, task] => serve::run(memory, folder.as_ref(), task),
         _ => return,
     };
     std::process::exit(i32::from(result.is_err()));

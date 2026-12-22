@@ -9,7 +9,10 @@
 //! Names sort by age, so the last one in a place is the one that counts.
 
 use std::fs;
-use std::io;
+use std::io::{
+    self,
+    ErrorKind::{ConnectionRefused, NotFound},
+};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -49,14 +52,24 @@ pub fn engines(folder: &Path) -> io::Result<Vec<(usize, String)>> {
 }
 
 /// Ends engines that were replaced but did not leave, and forgets those that are
-/// gone. `all` ends every engine. Only for a caller that is never shot at, while
-/// there is no supervisor.
-pub fn sweep(folder: &Path, all: bool) {
-    let engines = engines(folder).unwrap_or_default();
+/// gone. `all` ends every engine. Returns false if certainly none is left. Only for a
+/// caller that is never shot at, while there is no supervisor.
+pub fn sweep(folder: &Path, all: bool) -> bool {
+    let mut left = false;
+    let Ok(engines) = engines(folder) else { return true };
     for (i, (place, name)) in engines.iter().enumerate() {
         let newest = engines.get(i + 1).is_none_or(|(next, _)| next != place);
-        let alive = UnixStream::connect(file(folder, name, "line")).is_ok();
+        let alive = match UnixStream::connect(file(folder, name, "line")) {
+            Ok(_) => true,
+            Err(e) if matches!(e.kind(), ConnectionRefused | NotFound) => false,
+            // The system is short of something. That says nothing about the engine.
+            Err(_) => {
+                left = true;
+                continue;
+            }
+        };
         if alive && newest && !all {
+            left = true;
             continue;
         }
         // A process that still takes calls exists, so its number is still its own.
@@ -65,6 +78,7 @@ pub fn sweep(folder: &Path, all: bool) {
         }
         forget(folder, name);
     }
+    left
 }
 
 pub fn forget(folder: &Path, name: &str) {
@@ -91,19 +105,27 @@ pub fn create() -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::net::UnixListener;
 
     #[test]
     fn engines_are_listed_by_place_and_age() {
         let folder = create().unwrap();
         let (old, other, new) = (new_name(1), new_name(0), new_name(1));
         for name in [&new, &old, &other] {
-            fs::write(file(&folder, name, "line"), "").unwrap();
+            // The file stays when the process that listens on it is gone.
+            drop(UnixListener::bind(file(&folder, name, "line")).unwrap());
             fs::write(file(&folder, name, "gun"), "").unwrap();
         }
         assert_eq!(engines(&folder).unwrap(), [(0, other), (1, old), (1, new)]);
-        sweep(&folder, false);
+        let alive = new_name(2);
+        let line = UnixListener::bind(file(&folder, &alive, "line")).unwrap();
+        assert!(sweep(&folder, false));
+        assert_eq!(engines(&folder).unwrap(), [(2, alive)]);
+        drop(line);
+        assert!(!sweep(&folder, false));
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "nobody was alive");
         fs::remove_dir(&folder).unwrap();
         assert!(engines(&folder).is_err());
+        assert!(sweep(&folder, false), "nobody knows");
     }
 }
