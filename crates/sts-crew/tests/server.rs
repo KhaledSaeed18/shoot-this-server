@@ -167,6 +167,15 @@ fn slow_and_silly_clients_only_hold_it_up_for_a_moment() {
     drop((silent, endless));
 }
 
+/// A program that is not a server at all must not hang or fill up its owner.
+#[test]
+fn a_program_that_only_talks_nonsense_is_given_up() {
+    let port = TcpListener::bind("127.0.0.1:0").unwrap();
+    let start = Instant::now();
+    assert!(Server::start("/usr/bin/yes".as_ref(), Mirrored::NAME, port).is_err());
+    assert!(start.elapsed() < Duration::from_secs(15));
+}
+
 #[test]
 fn nothing_is_left_behind() {
     let mut server = server();

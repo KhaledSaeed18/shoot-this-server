@@ -75,7 +75,10 @@ pub fn run(memory: &str, folder: &Path) -> io::Result<()> {
     };
     let (mut crew, new) = Crew::adopt(launcher, folder)?;
     if new {
+        // Said first. If this supervisor dies halfway, the next one may find new
+        // engines and take them for old ones.
         say(NEW);
+        crew.start_over()?;
     }
     say(READY);
     loop {

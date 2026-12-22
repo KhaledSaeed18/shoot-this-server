@@ -25,7 +25,7 @@ const STARTING: Duration = Duration::from_secs(20);
 /// After this many supervisors in a row without one good answer, the engines are
 /// beyond help.
 const TRIES: u32 = 4;
-/// More than any honest answer.
+/// More than any honest answer, and more than a supervisor has to tell in its life.
 const LONGEST: usize = 64 * 1024;
 /// Between two of those, so that a hopeless case does not use the whole computer.
 const PAUSE: Duration = Duration::from_millis(20);
@@ -101,8 +101,9 @@ impl Server {
         // Every server is new once. After this, the news means that it forgot
         // everything.
         let until = Instant::now() + STARTING;
-        while !matches!(server.reports.recv_timeout(STARTING), Ok(Report::New)) {
-            if Instant::now() > until {
+        while !matches!(server.reports.recv_timeout(PAUSE), Ok(Report::New)) {
+            let hopeless = lock(&server.now).count > u64::from(3 * TRIES);
+            if hopeless || Instant::now() > until {
                 return Err(io::Error::other("the server did not start"));
             }
         }
@@ -254,7 +255,10 @@ impl Keeper {
     /// planned. `broken` is since when there has been none.
     fn listen(&self, told: Option<ChildStderr>, broken: &mut Option<Instant>) -> bool {
         let mut planned = false;
-        for line in told.into_iter().flat_map(|told| BufReader::new(told).split(b'\n')) {
+        // A ruined one may never stop talking. After this much nobody listens any
+        // more, and it is replaced.
+        let told = told.map(|told| BufReader::new(told.take(LONGEST as u64)).split(b'\n'));
+        for line in told.into_iter().flatten() {
             let Ok(line) = line else { break };
             planned |= line == DONE.as_bytes();
             if line == READY.as_bytes()

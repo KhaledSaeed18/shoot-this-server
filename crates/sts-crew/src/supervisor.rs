@@ -233,9 +233,9 @@ impl Crew {
         Ok(crew)
     }
 
-    /// Takes over the engines in `folder` from a supervisor that is gone. Starts a
-    /// new server, and returns true, only if none of them is alive. Fails if they
-    /// are, but it cannot be proven which state is right.
+    /// Takes over the engines in `folder` from a supervisor that is gone. If none of
+    /// them is alive it returns true, and [`start_over`](Self::start_over) must come
+    /// next. Fails if they are, but it cannot be proven which state is right.
     pub(crate) fn adopt(launcher: Launcher, folder: &Path) -> io::Result<(Self, bool)> {
         let mut crew = Self::empty(launcher, folder.into(), false)?;
         // Oldest first, so the newest in each place stays.
@@ -246,7 +246,6 @@ impl Crew {
             }
         }
         if crew.engines.iter().all(Option::is_none) {
-            crew.start_over()?;
             return Ok((crew, true));
         }
         let mut noted = [0; 8];
