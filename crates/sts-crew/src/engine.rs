@@ -104,20 +104,17 @@ pub fn take_hits(
         protocol::FIRE => {
             // The process that was aimed at may have been replaced since.
             let aimed = gun.targets(Part::All).next().is_some() || gun.aim().is_ok();
-            let proof = fire(&gun, &order).unwrap_or_default();
-            aimed && protocol::write(&mut &*back, order.kind, order.number, &proof).is_ok()
+            fire(&gun, &order);
+            aimed && protocol::write(&mut &*back, order.kind, order.number, &[]).is_ok()
         }
         _ => rest(order, back),
     }
 }
 
-/// Returns the proof that it fired: how many bits it aimed at, and where that leaves
-/// the random numbers. See [`Shooter`](crate::Shooter).
-fn fire(gun: &Gun, order: &Message) -> Option<Vec<u8>> {
-    let (seed, rest) = order.body.split_first_chunk::<8>()?;
-    let (count, part) = rest.split_first_chunk::<4>()?;
-    let part = Part::from_byte(*part.first()?)?;
-    let bits = gun.targets(part).map(|range| range.len() as u64 * 8).sum::<u64>();
+fn fire(gun: &Gun, order: &Message) {
+    let Some((seed, rest)) = order.body.split_first_chunk::<8>() else { return };
+    let Some((count, part)) = rest.split_first_chunk::<4>() else { return };
+    let Some(part) = part.first().and_then(|&p| Part::from_byte(p)) else { return };
     let mut rng = Rng::new(u64::from_le_bytes(*seed));
     // SAFETY: this process exists to be destroyed, and others check everything it
     // says.
@@ -125,7 +122,6 @@ fn fire(gun: &Gun, order: &Message) -> Option<Vec<u8>> {
     unsafe {
         gun.fire(part, u32::from_le_bytes(*count), &mut rng);
     }
-    Some([bits.to_le_bytes(), rng.next_u64().to_le_bytes()].concat())
 }
 
 struct Worker<M> {
