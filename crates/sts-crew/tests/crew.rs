@@ -235,3 +235,40 @@ fn a_crew_of_one_has_nobody_to_correct_it() {
     crew.shooter().kill(0);
     assert_eq!(crew.ask(&get("/")), Err(Lost::NoMajority));
 }
+
+/// Until a child runs as an engine it may be a copy of a ruined supervisor. If it hangs
+/// there, it must go together with that one, so it must be in the same group. Later it
+/// must not.
+#[test]
+fn only_an_engine_that_runs_leaves_the_group_it_was_started_in() {
+    use std::os::unix::fs::PermissionsExt;
+    let group = |process: &str| {
+        let ps = std::process::Command::new("ps").args(["-o", "pgid=", "-p", process]).output();
+        String::from_utf8(ps.unwrap().stdout).unwrap().trim().to_string()
+    };
+    let path = |kind| std::env::temp_dir().join(format!("sts-{kind}-{}", std::process::id()));
+    let (program, list) = (path("group"), path("list"));
+    let engine = env!("CARGO_BIN_EXE_sts-engine");
+    let first = format!("echo $$ $(ps -o pgid= -p $$) >> {list:?}");
+    std::fs::write(&program, format!("#!/bin/sh\n{first}\nexec {engine:?} \"$@\"\n")).unwrap();
+    std::fs::set_permissions(&program, PermissionsExt::from_mode(0o700)).unwrap();
+    let crew = Crew::new(Launcher {
+        program: program.clone(),
+        memory: Mirrored::NAME.into(),
+        image: SITE.image.clone(),
+        engines: 3,
+        patience: Duration::from_secs(10),
+    })
+    .unwrap();
+    let mine = group(&std::process::id().to_string());
+    let children = std::fs::read_to_string(&list).unwrap();
+    assert_eq!(children.lines().count(), 3);
+    for child in children.lines() {
+        let (process, before) = child.split_once(' ').unwrap();
+        assert_eq!(before, mine, "it was on its own too early");
+        assert_eq!(group(process), process, "it would go together with its supervisor");
+    }
+    drop(crew);
+    std::fs::remove_file(&program).unwrap();
+    std::fs::remove_file(&list).unwrap();
+}

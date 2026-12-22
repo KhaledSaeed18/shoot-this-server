@@ -16,7 +16,7 @@ fn server() -> Server {
     Server::start(env!("CARGO_BIN_EXE_sts-engine").as_ref(), Mirrored::NAME, port).unwrap()
 }
 
-/// The real program, but every process does `first` before it begins.
+/// The real program, but every supervisor does `first` before it begins.
 fn script(name: &str, first: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let program = std::env::temp_dir().join(format!("sts-{name}-{}", std::process::id()));

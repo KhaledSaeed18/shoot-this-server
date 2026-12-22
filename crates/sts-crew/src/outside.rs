@@ -335,6 +335,7 @@ impl Keeper {
                 now.end();
                 if let Some(mut supervisor) = now.supervisor.take() {
                     let _ = supervisor.wait();
+                    sts_gun::wait_for_group(supervisor.id(), PAUSE);
                 }
                 new &= !now.ready && !now.useful;
                 (now.useful, now.lost)

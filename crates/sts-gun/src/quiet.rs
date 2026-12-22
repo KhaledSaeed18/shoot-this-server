@@ -1,7 +1,7 @@
 use std::ffi::{c_int, c_short};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 type Count = std::ffi::c_uint;
@@ -19,6 +19,7 @@ unsafe extern "C" {
     fn signal(number: c_int, handler: usize) -> usize;
     fn _exit(code: c_int) -> !;
     fn kill(process: c_int, number: c_int) -> c_int;
+    fn setpgid(process: c_int, group: c_int) -> c_int;
     fn poll(watched: *mut Watched, count: Count, milliseconds: c_int) -> c_int;
 }
 
@@ -79,5 +80,26 @@ pub fn end_group(leader: u32) {
     if let Ok(leader @ 2..) = c_int::try_from(leader) {
         // SAFETY: sends a signal; no memory is involved.
         unsafe { kill(-leader, KILL) };
+    }
+}
+
+/// Waits until everyone in a group that was ended is gone. Until then they may still
+/// take calls, and look alive. Does not wait longer than `limit`.
+pub fn wait_for_group(leader: u32, limit: Duration) {
+    let Ok(leader @ 2..) = c_int::try_from(leader) else { return };
+    let until = Instant::now() + limit;
+    // SAFETY: number 0 sends nothing, and only asks whether somebody is there.
+    while unsafe { kill(-leader, 0) } == 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Makes this process the leader of a group of its own, so that it no longer ends
+/// together with whoever started it.
+pub fn leave_group() -> io::Result<()> {
+    // SAFETY: zeros mean this process; no memory is involved.
+    match unsafe { setpgid(0, 0) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
     }
 }

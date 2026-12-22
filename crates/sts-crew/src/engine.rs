@@ -42,6 +42,10 @@ pub fn run(memory: &str, place: &str, pid_file: &Path) -> io::Result<()> {
 type Job = (Message, Arc<File>);
 
 fn run_with<M: Memory>(place: usize, pid_file: &Path) -> io::Result<()> {
+    // First of all, and not done by whoever started this. A child begins as a copy of a
+    // supervisor that may be ruined. If it hangs there it must go together with that
+    // one, or it would hold the lines of all engines for good.
+    sts_gun::leave_group()?;
     sts_gun::die_quietly();
     std::fs::write(pid_file, std::process::id().to_string())?;
     // Input and output are sockets that already listen, so nobody can call too
