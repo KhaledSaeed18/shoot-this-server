@@ -20,6 +20,7 @@ unsafe extern "C" {
     fn _exit(code: c_int) -> !;
     fn kill(process: c_int, number: c_int) -> c_int;
     fn setpgid(process: c_int, group: c_int) -> c_int;
+    fn listen(socket: c_int, waiting: c_int) -> c_int;
     fn poll(watched: *mut Watched, count: Count, milliseconds: c_int) -> c_int;
 }
 
@@ -60,6 +61,18 @@ pub fn wait_for_caller(port: &impl AsFd, limit: Duration) -> io::Result<bool> {
     match unsafe { poll(&raw mut port, 1, limit) } {
         0 => Ok(false),
         1.. => Ok(true),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Makes a socket take calls, even if somebody who shares it has stopped that. Nothing
+/// happens to one that still does, or to those who are waiting there.
+pub fn listen_again(socket: &impl AsFd) -> io::Result<()> {
+    // The system lowers this to the most it allows.
+    const WAITING: c_int = 4096;
+    // SAFETY: plain numbers; no memory is involved.
+    match unsafe { listen(socket.as_fd().as_raw_fd(), WAITING) } {
+        0 => Ok(()),
         _ => Err(io::Error::last_os_error()),
     }
 }

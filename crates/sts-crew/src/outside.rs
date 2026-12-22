@@ -183,6 +183,7 @@ impl Server {
             memory: memory.into(),
             folder: folder.clone(),
             port,
+            address,
             gun_line,
             now: Arc::clone(&now),
             past: Arc::clone(&past),
@@ -308,6 +309,7 @@ struct Keeper {
     memory: String,
     folder: PathBuf,
     port: TcpListener,
+    address: SocketAddr,
     gun_line: UnixListener,
     now: Arc<Mutex<Now>>,
     past: Arc<Mutex<Past>>,
@@ -315,7 +317,7 @@ struct Keeper {
 }
 
 impl Keeper {
-    fn run(self) {
+    fn run(mut self) {
         // Until the first supervisor of a new server is ready, there is nothing to
         // lose, and half a crew would only confuse the next one.
         let mut new = true;
@@ -325,6 +327,7 @@ impl Keeper {
         // Supervisors may end early, but an engine is renewed as often as ever.
         let mut renewal = Instant::now() + LIFE;
         loop {
+            open_again(&mut self.port, self.address);
             let told = {
                 let mut now = lock(&self.now);
                 if now.stop {
@@ -449,6 +452,15 @@ impl Keeper {
     }
 }
 
+/// All supervisors share the port, so one that was damaged can close it for everybody. The
+/// system may also have given its number back by then.
+fn open_again(port: &mut TcpListener, address: SocketAddr) {
+    let is_open = sts_gun::listen_again(port).is_ok() && port.local_addr().ok() == Some(address);
+    if !is_open && let Ok(new) = TcpListener::bind(address) {
+        *port = new;
+    }
+}
+
 /// Every supervisor gets the same sockets, and their settings with them. Without this,
 /// one that was damaged could leave behind a port on which none of its successors can
 /// wait for a caller.
@@ -535,6 +547,23 @@ mod tests {
         assert_eq!(past.possible().len(), 2 * MOST_PASTS);
         assert_ne!(past.begin(), start);
         assert_eq!(past.possible().len(), 2, "the last question is still open");
+    }
+
+    #[test]
+    fn a_port_is_opened_at_its_old_address() {
+        let mut port = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = port.local_addr().unwrap();
+        let mut waiting = TcpStream::connect(address).unwrap();
+        open_again(&mut port, address);
+        waiting.write_all(b"!").unwrap();
+        let mut heard = [0];
+        port.accept().unwrap().0.read_exact(&mut heard).unwrap();
+        assert_eq!(&heard, b"!", "whoever was waiting still gets an answer");
+        drop((port, waiting));
+        let mut elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+        open_again(&mut elsewhere, address);
+        assert_eq!(elsewhere.local_addr().unwrap(), address);
+        TcpStream::connect(address).unwrap();
     }
 
     #[test]

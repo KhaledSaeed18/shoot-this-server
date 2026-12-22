@@ -22,8 +22,8 @@ mod system;
 
 pub use cage::{CAGED, cage, disarm};
 pub use quiet::{
-    die_quietly, end_group, end_process, forget_children, leave_group, wait_for_caller,
-    wait_for_group,
+    die_quietly, end_group, end_process, forget_children, leave_group, listen_again,
+    wait_for_caller, wait_for_group,
 };
 
 /// What to aim at.

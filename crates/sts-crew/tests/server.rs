@@ -145,6 +145,24 @@ fn a_mad_supervisor_cannot_begin_a_new_server() {
     std::fs::remove_file(&program).unwrap();
 }
 
+/// All supervisors share one port, so a damaged one can close it for its successors too.
+#[test]
+fn a_port_that_was_closed_for_everybody_opens_again() {
+    let port = TcpListener::bind("127.0.0.1:0").unwrap();
+    let shared = TcpStream::from(OwnedFd::from(port.try_clone().unwrap()));
+    let program = env!("CARGO_BIN_EXE_sts-engine");
+    let mut server = Server::start(program.as_ref(), Mirrored::NAME, port).unwrap();
+    let mut golden = Golden::new();
+    for _ in 0..3 {
+        golden.check(&mut server, "/visits");
+        // On a port that takes calls this means: no more calls, for nobody.
+        let _ = shared.shutdown(std::net::Shutdown::Both);
+        golden.check(&mut server, "/visits");
+    }
+    let reports = server.reports();
+    assert!(!reports.iter().any(|r| matches!(r, Report::New)), "{reports:?}");
+}
+
 /// A supervisor with a damaged folder name or clock can start engines that nobody else
 /// finds, and work with them. What only they know is gone when it ends, so nobody may
 /// ever see an answer that only they remember.
