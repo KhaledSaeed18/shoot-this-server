@@ -2,10 +2,13 @@
 //! anything. Every byte of an arena's storage, including spare copies and check
 //! bits, is counted by [`Memory::raw_bits`] and can be hit by [`Memory::flip`].
 
+pub mod ecc;
+mod mirrored;
 mod plain;
 mod secded;
 mod voted;
 
+pub use mirrored::Mirrored;
 pub use plain::Plain;
 pub use secded::Secded;
 pub use voted::Voted;
@@ -44,7 +47,7 @@ impl fmt::Display for Trap {
     }
 }
 
-pub trait Memory: Clone + Send {
+pub trait Memory: Clone + Send + Sync {
     const NAME: &'static str;
 
     /// Builds an arena holding `image`. The length must be a multiple of eight.
@@ -186,6 +189,11 @@ mod tests {
     }
 
     #[test]
+    fn mirrored_is_memory() {
+        behaves_like_memory::<Mirrored>();
+    }
+
+    #[test]
     fn voted_is_memory() {
         behaves_like_memory::<Voted>();
     }
@@ -193,6 +201,11 @@ mod tests {
     #[test]
     fn secded_is_memory() {
         behaves_like_memory::<Secded>();
+    }
+
+    #[test]
+    fn mirrored_repairs_any_single_flip() {
+        repairs_any_single_flip::<Mirrored>();
     }
 
     #[test]

@@ -5,3 +5,10 @@ version = 4
 [[package]]
 name = "sts-core"
 version = "0.1.0"
+
+[[package]]
+name = "sts-lab"
+version = "0.1.0"
+dependencies = [
+ "sts-core",
+]

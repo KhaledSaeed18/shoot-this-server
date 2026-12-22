@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/sts-core"]
+members = ["crates/sts-core", "crates/sts-lab"]
 
 [workspace.package]
 version = "0.1.0"

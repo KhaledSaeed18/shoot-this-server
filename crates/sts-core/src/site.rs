@@ -16,7 +16,7 @@ pub static SITE: LazyLock<Program> =
 mod tests {
     use super::*;
     use crate::host::{Outcome, get, serve};
-    use crate::{Memory, Plain, Secded, Voted};
+    use crate::{Memory, Mirrored, Plain, Secded, Voted};
 
     fn body<M: Memory>(m: &mut M, request: &[u8]) -> (String, String) {
         let Outcome::Reply(reply) = serve(m, request) else {
@@ -79,6 +79,11 @@ mod tests {
     #[test]
     fn works_on_voted_memory() {
         works::<Voted>();
+    }
+
+    #[test]
+    fn works_on_mirrored_memory() {
+        works::<Mirrored>();
     }
 
     #[test]
