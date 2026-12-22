@@ -543,10 +543,10 @@ impl Crew {
         }
     }
 
-    fn end(&self, mut engine: Engine) {
+    fn end(&self, engine: Engine) {
+        // A supervisor that is not trusted could be ending healthy ones. The outside
+        // does it, once there is a next supervisor to take over.
         if !self.owner {
-            // If it does not leave, the outside ends it.
-            let _ = engine.send(protocol::QUIT, 0, &[]);
             return;
         }
         if let Some(mut child) = engine.child {

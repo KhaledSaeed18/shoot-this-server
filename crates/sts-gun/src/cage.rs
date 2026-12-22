@@ -166,6 +166,7 @@ mod linux {
         ];
         pub const SOCKET: u32 = 41;
         pub const HARMFUL: &[u32] = &[
+            48,  // shutdown, which would close the port for all supervisors
             62,  // kill
             76,  // truncate
             82,  // rename
@@ -229,6 +230,7 @@ mod linux {
             131, // tgkill
             138, // rt_sigqueueinfo
             142, // reboot
+            210, // shutdown, which would close the port for all supervisors
             240, // rt_tgsigqueueinfo
             271, // process_vm_writev
             276, // renameat2

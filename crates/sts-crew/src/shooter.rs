@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use sts_core::Rng;
 use sts_gun::Part;
 
 /// The supervisor's files in the folder start with this.
@@ -42,28 +43,26 @@ impl Shooter {
         self.order(target, protocol::AIM, &[], true).is_some()
     }
 
-    /// Flips `count` random bits anywhere in that part of a process, while it goes
-    /// on working. An engine whose gun was destroyed by an earlier hit could never be
-    /// hit again, so it is ended instead.
+    /// Flips `count` random bits anywhere in that part of a process, while it goes on
+    /// working. Waits until all of it has landed or the gun is destroyed by its own
+    /// shots. Otherwise a quick server could answer many requests before the damage is
+    /// done, and look tougher than it is.
+    ///
+    /// An engine whose gun was broken by an earlier hit could never be hit again, so it
+    /// is ended instead.
     pub fn fire(&mut self, target: Target, part: Part, seed: u64, count: u32) {
-        let sent = self.order(target, protocol::FIRE, &shots(part, seed, count), false).is_some();
-        if let Target::Engine(engine) = target
-            && !sent
-        {
-            self.kill(engine);
-        }
-    }
-
-    /// Like [`fire`](Self::fire), and waits until all of it has landed or the gun is
-    /// destroyed by its own shots. Otherwise a quick server could answer many
-    /// requests before the damage is done, and look tougher than it is.
-    pub fn fire_all(&mut self, target: Target, part: Part, seed: u64, count: u32) {
         if let Target::Engine(engine) = target
             && self.is_deaf(engine)
         {
             return self.kill(engine);
         }
-        self.order(target, protocol::FIRE, &shots(part, seed, count), true);
+        let said = self.order(target, protocol::FIRE, &shots(part, seed, count), true);
+        // A broken gun may also say that it fired without doing so.
+        if let (Target::Engine(engine), Some(said)) = (target, said)
+            && !is_proof(&said, seed, count)
+        {
+            self.kill(engine);
+        }
     }
 
     /// Flips bits in one engine's arena, as [`Memory::flip`](sts_core::Memory::flip)
@@ -154,12 +153,41 @@ fn shots(part: Part, seed: u64, count: u32) -> Vec<u8> {
     [seed.to_le_bytes().as_slice(), &count.to_le_bytes(), &[part as u8]].concat()
 }
 
+/// Whether these are the random numbers of somebody who fired all shots.
+fn is_proof(said: &[u8], seed: u64, count: u32) -> bool {
+    let ([bits, next], []) = said.as_chunks::<8>() else { return false };
+    let bits = u64::from_le_bytes(*bits);
+    let mut rng = Rng::new(seed);
+    bits > 0 && {
+        (0..count).for_each(|_| _ = rng.below(bits));
+        rng.next_u64() == u64::from_le_bytes(*next)
+    }
+}
+
 /// Skips answers to earlier orders, which nobody waited for.
 fn answer(line: &mut UnixStream, number: u32) -> Option<Vec<u8>> {
     loop {
         let answer = protocol::read(line).ok()?;
         if answer.number == number {
             return Some(answer.body);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_who_fired_all_shots_can_prove_it() {
+        let said = |bits: u64, fired: u32| {
+            let mut rng = Rng::new(7);
+            (0..fired).for_each(|_| _ = rng.below(bits.max(1)));
+            [bits.to_le_bytes(), rng.next_u64().to_le_bytes()].concat()
+        };
+        assert!(is_proof(&said(8_000, 100), 7, 100));
+        for lie in [said(8_000, 0), said(8_000, 99), said(0, 100), vec![], vec![0; 16]] {
+            assert!(!is_proof(&lie, 7, 100));
         }
     }
 }

@@ -51,9 +51,8 @@ fn run_with<M: Memory>(place: usize, pid_file: &Path) -> io::Result<()> {
     let (pass_on, jobs) = channel();
     let orders = pass_on.clone();
     let callers = Arc::new(AtomicU32::new(0));
-    listen(line, &callers, ready.clone(), move |order, back| match order.kind {
-        protocol::QUIT => std::process::exit(0),
-        _ => orders.send((order, back)).is_ok(),
+    listen(line, &callers, ready.clone(), move |order, back| {
+        !protocol::is_harmless(order.kind) || orders.send((order, back)).is_ok()
     });
     let hits = take_hits(gun, move |order, back| pass_on.send((order, back)).is_ok());
     listen(gun_line, &callers, ready, hits);
@@ -105,17 +104,20 @@ pub fn take_hits(
         protocol::FIRE => {
             // The process that was aimed at may have been replaced since.
             let aimed = gun.targets(Part::All).next().is_some() || gun.aim().is_ok();
-            fire(&gun, &order);
-            aimed && protocol::write(&mut &*back, order.kind, order.number, &[]).is_ok()
+            let proof = fire(&gun, &order).unwrap_or_default();
+            aimed && protocol::write(&mut &*back, order.kind, order.number, &proof).is_ok()
         }
         _ => rest(order, back),
     }
 }
 
-fn fire(gun: &Gun, order: &Message) {
-    let Some((seed, rest)) = order.body.split_first_chunk::<8>() else { return };
-    let Some((count, part)) = rest.split_first_chunk::<4>() else { return };
-    let Some(part) = part.first().and_then(|&p| Part::from_byte(p)) else { return };
+/// Returns the proof that it fired: how many bits it aimed at, and where that leaves
+/// the random numbers. See [`Shooter`](crate::Shooter).
+fn fire(gun: &Gun, order: &Message) -> Option<Vec<u8>> {
+    let (seed, rest) = order.body.split_first_chunk::<8>()?;
+    let (count, part) = rest.split_first_chunk::<4>()?;
+    let part = Part::from_byte(*part.first()?)?;
+    let bits = gun.targets(part).map(|range| range.len() as u64 * 8).sum::<u64>();
     let mut rng = Rng::new(u64::from_le_bytes(*seed));
     // SAFETY: this process exists to be destroyed, and others check everything it
     // says.
@@ -123,6 +125,7 @@ fn fire(gun: &Gun, order: &Message) {
     unsafe {
         gun.fire(part, u32::from_le_bytes(*count), &mut rng);
     }
+    Some([bits.to_le_bytes(), rng.next_u64().to_le_bytes()].concat())
 }
 
 struct Worker<M> {
@@ -144,7 +147,8 @@ fn work<M: Memory>(place: usize, jobs: &Receiver<Job>, callers: &AtomicU32) {
             continue;
         };
         let body = match (order.kind, &mut worker) {
-            (protocol::LOAD, _) => {
+            // Only once, so that nobody can make it forget.
+            (protocol::LOAD, None) => {
                 let Some(state) = State::decode(&order.body) else { continue };
                 let memory = M::from_image(&state.image);
                 let (now, before) = (order.body.clone(), order.body);

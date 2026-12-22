@@ -2,11 +2,13 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 use sts_core::host::get;
 use sts_core::site::SITE;
 use sts_core::{Memory, Mirrored, Outcome, Plain, Rng, serve};
-use sts_crew::{Part, Report, Server, Target, check, seal};
+use sts_crew::{Cause, Part, Report, Server, Target, check, seal};
 
 fn server() -> Server {
     let port = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -83,7 +85,7 @@ fn a_supervisor_that_is_ruined_is_replaced() {
     for round in 0..40 {
         golden.check(&mut server, "/visits");
         shooter.aim(Target::Supervisor);
-        shooter.fire_all(Target::Supervisor, Part::Data, round, 20_000);
+        shooter.fire(Target::Supervisor, Part::Data, round, 20_000);
     }
     golden.check(&mut server, "/visits");
     let restarts = restarts(&mut server);
@@ -105,6 +107,80 @@ fn the_supervisor_and_two_engines_can_be_lost_together() {
 }
 
 /// The limit of the design. It says so, and carries on with an empty memory.
+#[test]
+fn a_new_server_is_ready_to_be_shot() {
+    for seed in 0..8 {
+        let mut server = server();
+        server.shooter().fire(Target::Supervisor, Part::All, seed, 10_000);
+        Golden::new().check(&mut server, "/visits");
+        let reports = server.reports();
+        assert!(!reports.iter().any(|r| matches!(r, Report::New)), "{reports:?}");
+    }
+}
+
+/// All supervisors share the socket of the port, so its settings outlive them.
+#[test]
+fn a_supervisor_cannot_spoil_the_port_for_the_next() {
+    let port = TcpListener::bind("127.0.0.1:0").unwrap();
+    let same = TcpStream::from(OwnedFd::from(port.try_clone().unwrap()));
+    let program = env!("CARGO_BIN_EXE_sts-engine").as_ref();
+    let mut server = Server::start(program, Mirrored::NAME, port).unwrap();
+    let mut golden = Golden::new();
+    for spoil in [
+        |port: &TcpStream| port.set_read_timeout(Some(Duration::from_millis(1))).unwrap(),
+        |port: &TcpStream| port.set_nonblocking(true).unwrap(),
+    ] {
+        spoil(&same);
+        for _ in 0..6 {
+            golden.check(&mut server, "/visits");
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let reports = server.reports();
+        assert!(!reports.iter().any(|r| matches!(r, Report::New)), "{reports:?}");
+        let restarts = reports.iter().filter(|r| matches!(r, Report::Restarted(_))).count();
+        assert!(restarts <= 1, "{reports:?}");
+    }
+}
+
+/// One flipped bit can turn an order into another, and a supervisor gives the same
+/// order to all engines. So there must be none that harms them.
+#[test]
+fn no_order_of_a_mad_supervisor_harms_the_engines() {
+    let (mut server, mut golden) = (server(), Golden::new());
+    golden.check(&mut server, "/visits");
+    for file in std::fs::read_dir(server.folder()).unwrap() {
+        let file = file.unwrap().path();
+        if file.extension().is_none_or(|kind| kind != "line") {
+            continue;
+        }
+        let mut line = UnixStream::connect(file).unwrap();
+        std::thread::spawn(move || {
+            // Few enough to fit in the line before anybody reads them.
+            for kind in 0..32 {
+                for body in [&[][..], &[0xFF; 40]] {
+                    let length = (body.len() as u32).to_le_bytes();
+                    let order = [&[kind, 0, 0, 0, 0], &length[..], body].concat();
+                    line.write_all(&order).unwrap();
+                }
+            }
+            // Stay until all of it was heard.
+            line.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            while line.read(&mut [0; 4096]).is_ok_and(|n| n > 0) {
+                line.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+            }
+        });
+    }
+    // They hear it once the supervisor of now has left.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        golden.check(&mut server, "/visits");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let reports = server.reports();
+    let fine = |r: &Report| matches!(r, Report::Replaced(r) if r.cause == Cause::Renewed);
+    assert!(reports.iter().all(fine), "{reports:?}");
+}
+
 #[test]
 fn losing_all_engines_starts_a_new_server() {
     let mut server = server();

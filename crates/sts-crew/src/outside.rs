@@ -9,7 +9,7 @@ use crate::shooter::{self, Shooter};
 use crate::supervisor::{Cause, Replaced};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
@@ -22,13 +22,17 @@ use std::time::{Duration, Instant};
 const PATIENCE: Duration = Duration::from_secs(1);
 /// The very first start may have to wait for a busy computer.
 const STARTING: Duration = Duration::from_secs(20);
-/// After this many supervisors in a row without one good answer, the engines are
-/// beyond help.
+/// After this many supervisors in a row without one good answer, and this much time,
+/// the engines are beyond help. Ending them loses the memory for good, so there is no
+/// hurry.
 const TRIES: u32 = 4;
+const GIVE_UP: Duration = Duration::from_secs(1);
+/// Enough for the engines to be given up, and a new server to start.
+const ENOUGH: Duration = Duration::from_secs(10);
+/// Before the next try, so that a hopeless case does not use the whole computer.
+const PAUSE: Duration = Duration::from_millis(20);
 /// More than any honest answer, and more than a supervisor has to tell in its life.
 const LONGEST: usize = 64 * 1024;
-/// Between two of those, so that a hopeless case does not use the whole computer.
-const PAUSE: Duration = Duration::from_millis(20);
 
 /// What the supervisor told. It may be damaged, so none of this is certain.
 #[derive(Clone, Copy, Debug)]
@@ -65,6 +69,8 @@ struct Now {
     count: u64,
     /// Whether this one ever brought a good answer.
     useful: bool,
+    /// Whether this one said that it is about to serve.
+    ready: bool,
     stop: bool,
 }
 
@@ -98,15 +104,22 @@ impl Server {
         // Keys only have to differ from those of the last few questions.
         let key = std::time::UNIX_EPOCH.elapsed().map_or(1, |d| d.as_micros() as u64);
         let server = Server { folder, address, now, keeper, reports, key };
-        // Every server is new once. After this, the news means that it forgot
-        // everything.
         let until = Instant::now() + STARTING;
-        while !matches!(server.reports.recv_timeout(PAUSE), Ok(Report::New)) {
-            let hopeless = lock(&server.now).count > u64::from(3 * TRIES);
-            if hopeless || Instant::now() > until {
+        loop {
+            let now = lock(&server.now);
+            if now.ready {
+                break;
+            }
+            if now.count > u64::from(3 * TRIES) || Instant::now() > until {
+                drop(now);
                 return Err(io::Error::other("the server did not start"));
             }
+            drop(now);
+            std::thread::sleep(Duration::from_millis(1));
         }
+        // Every server is new once. After this, the news means that it forgot
+        // everything.
+        server.reports.try_iter().for_each(drop);
         Ok(server)
     }
 
@@ -141,8 +154,8 @@ impl Server {
         let seal = seal(self.key, &question);
         let sent = format!("\r\nIdempotency-Key: {}\r\nSeal: {seal}\r\n\r\n", self.key);
         let sent = [line, sent.as_bytes()].concat();
-        // Enough for the engines to be given up, and a new server to start.
-        for _ in 0..3 * TRIES {
+        let until = Instant::now() + ENOUGH;
+        while Instant::now() < until {
             let asked = lock(&self.now).count;
             let answer = call(self.address, &sent).ok().and_then(|answer| check(seal, &answer));
             let mut now = lock(&self.now);
@@ -201,7 +214,7 @@ struct Keeper {
 
 impl Keeper {
     fn run(self) {
-        let mut useless = 0;
+        let (mut useless, mut since) = (0, Instant::now());
         let mut broken = None;
         loop {
             let told = {
@@ -211,6 +224,7 @@ impl Keeper {
                 }
                 now.count += 1;
                 now.useful = false;
+                now.ready = false;
                 now.supervisor = self.launch().ok();
                 now.supervisor.as_mut().and_then(|s| s.stderr.take())
             };
@@ -227,17 +241,25 @@ impl Keeper {
             if !planned {
                 broken.get_or_insert_with(Instant::now);
             }
-            useless = if useful || planned { 0 } else { useless + 1 };
+            if useful || planned {
+                (useless, since) = (0, Instant::now());
+            } else {
+                useless += 1;
+                std::thread::sleep(PAUSE);
+            }
             // The supervisor must not end processes itself, so its leftovers are
             // cleared away here.
-            nest::sweep(&self.folder, useless >= TRIES);
-            if useless > 0 {
-                std::thread::sleep(PAUSE);
+            let hopeless = useless >= TRIES && since.elapsed() > GIVE_UP;
+            nest::sweep(&self.folder, hopeless);
+            if hopeless {
+                (useless, since) = (0, Instant::now());
             }
         }
     }
 
     fn launch(&self) -> io::Result<Child> {
+        clean(&self.port);
+        clean(&self.gun_line);
         let _alone = nest::one_at_a_time();
         Command::new(&self.program)
             .args([SUPERVISOR, &self.memory])
@@ -261,16 +283,30 @@ impl Keeper {
         for line in told.into_iter().flatten() {
             let Ok(line) = line else { break };
             planned |= line == DONE.as_bytes();
-            if line == READY.as_bytes()
-                && let Some(since) = broken.take()
-            {
-                let _ = self.say.send(Report::Restarted(since.elapsed()));
+            if line == READY.as_bytes() {
+                if let Some(since) = broken.take() {
+                    let _ = self.say.send(Report::Restarted(since.elapsed()));
+                }
+                lock(&self.now).ready = true;
             }
             if let Some(report) = understand(&line) {
                 let _ = self.say.send(report);
             }
         }
         planned
+    }
+}
+
+/// Every supervisor gets the same sockets, and their settings with them. Without this,
+/// one that was damaged could leave behind a port on which none of its successors can
+/// wait for a caller.
+fn clean(socket: &impl AsFd) {
+    if let Ok(same) = socket.as_fd().try_clone_to_owned() {
+        // These settings are common to all kinds of sockets.
+        let same = TcpStream::from(same);
+        let _ = same.set_nonblocking(false);
+        let _ = same.set_read_timeout(None);
+        let _ = same.set_write_timeout(None);
     }
 }
 

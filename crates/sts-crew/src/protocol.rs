@@ -11,8 +11,13 @@ pub const LOAD: u8 = 2;
 /// The state now, and the state before the last question.
 pub const STATE: u8 = 3;
 pub const BEFORE: u8 = 4;
-/// Leave. No answer.
-pub const QUIT: u8 = 5;
+
+/// Whether an engine takes this order from a supervisor. One flipped bit can turn an
+/// order into another, and a supervisor gives most orders to all engines at once. So
+/// none of these can harm an engine that has a state, and there is no order to leave.
+pub fn is_harmless(kind: u8) -> bool {
+    matches!(kind, ASK | LOAD | STATE | BEFORE)
+}
 
 /// Orders that come through the gun line. Finding everything that can be hit
 /// comes first, so that the shots of [`FIRE`] then land at once.
