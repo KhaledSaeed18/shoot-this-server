@@ -30,13 +30,17 @@ fn option(args: &[String], name: &str, default: u64) -> Result<u64, String> {
 
 fn run(args: &[String]) -> Result<(), String> {
     let seed = option(args, "--seed", 1)?;
+    let mut failures = 0;
     match args.first().map(String::as_str) {
         Some("campaign") => campaign::report(seed, option(args, "--trials", 10_000)?),
         Some("siege") => siege::report(seed, option(args, "--trials", 200)?),
-        Some("wreck") => wreck::report(seed, option(args, "--trials", 10_000)?),
-        Some("topple") => topple::report(seed, option(args, "--trials", 10_000)?),
+        Some("wreck") => failures = wreck::report(seed, option(args, "--trials", 10_000)?),
+        Some("topple") => failures = topple::report(seed, option(args, "--trials", 10_000)?),
         Some("bench") => bench::report(),
         _ => return Err(HELP.into()),
+    }
+    if failures > 0 {
+        return Err(format!("{failures} wrong replies or lost servers, and there should be none"));
     }
     Ok(())
 }

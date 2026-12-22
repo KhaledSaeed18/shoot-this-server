@@ -204,12 +204,14 @@ fn waits(sorted: &[Duration]) -> String {
     format!("{:.1?} | {:.1?} | {:.1?}", at(0.5), at(0.999), sorted[sorted.len() - 1])
 }
 
-fn singles(seed: u64, trials: u64, part: Part) {
+/// Returns how much went wrong.
+fn singles(seed: u64, trials: u64, part: Part) -> u64 {
     println!(
         "| bits flipped | trials | supervisor still fine | wrong replies | server lost | \
          typical wait | 99.9% | longest |"
     );
     println!("|---|---|---|---|---|---|---|---|");
+    let mut failures = 0;
     for flips in SIZES {
         let start = Instant::now();
         let t = single(seed, trials / SIZES.len() as u64, part, flips);
@@ -223,15 +225,19 @@ fn singles(seed: u64, trials: u64, part: Part) {
             waits(&t.waits)
         );
         eprintln!("{part:?} {flips}: {:.0?}", start.elapsed());
+        failures += t.wrong + t.lost;
     }
+    failures
 }
 
-fn takeovers(seed: u64, trials: u64) {
+/// Returns how much went wrong.
+fn takeovers(seed: u64, trials: u64) -> u64 {
     println!(
         "| bits flipped | trials | supervisors replaced | wrong replies | server lost | \
          typical wait | 99.9% | longest |"
     );
     println!("|---|---|---|---|---|---|---|---|");
+    let mut failures = 0;
     for flips in TAKEOVER_SIZES {
         let start = Instant::now();
         let t = takeover(seed, trials / TAKEOVER_SIZES.len() as u64, flips);
@@ -245,22 +251,25 @@ fn takeovers(seed: u64, trials: u64) {
             waits(&t.waits)
         );
         eprintln!("takeover {flips}: {:.0?}", start.elapsed());
+        failures += t.wrong + t.lost;
     }
+    failures
 }
 
-pub fn report(seed: u64, trials: u64) {
+/// Returns how many wrong replies and lost servers there were.
+pub fn report(seed: u64, trials: u64) -> u64 {
     println!("The supervisor is hit once, then 20 requests follow.\n");
     println!("**Hit in its data**\n");
-    singles(seed, trials, Part::Data);
+    let mut failures = singles(seed, trials, Part::Data);
     if Part::PROGRAM_CAN_BE_HIT {
         println!("\n**Hit in its machine code and constants**\n");
-        singles(seed, trials, Part::Program);
+        failures += singles(seed, trials, Part::Program);
     } else {
         println!("\nThis system does not let machine code be changed; Linux does.");
     }
 
     println!("\nThe supervisor is ended, and the next one is hit while it takes over.\n");
-    takeovers(seed, trials);
+    failures += takeovers(seed, trials);
 
     println!("\n{LIVE_FLIPS} flips in one of all four processes every {LIVE_REQUESTS} requests.\n");
     let start = Instant::now();
@@ -285,4 +294,5 @@ pub fn report(seed: u64, trials: u64) {
         println!("\nWrecks that led to {what}: {:.3}% to {:.3}%.", low * 100.0, high * 100.0);
     }
     eprintln!("storm: {:.0?}", start.elapsed());
+    failures + t.wrong + t.lost
 }

@@ -197,14 +197,15 @@ fn storm(seed: u64, wrecks: u64, memory: &'static str, engines: usize) -> Tally 
     }))
 }
 
-fn singles(seed: u64, trials: u64, part: Part) -> Vec<Duration> {
+/// Returns how long the rebuilds took, and how much went wrong.
+fn singles(seed: u64, trials: u64, part: Part) -> (Vec<Duration>, u64) {
     let of = |tally: &Tally, cause| *tally.causes.get(&cause).unwrap_or(&0);
     println!(
         "| bits flipped | trials | engine still fine | outvoted | gave up | died | silent | \
          wrong replies | server lost |"
     );
     println!("|---|---|---|---|---|---|---|---|---|");
-    let mut rebuilds = Vec::new();
+    let (mut rebuilds, mut failures) = (Vec::new(), 0);
     for flips in SIZES {
         let t = single(seed, trials / SIZES.len() as u64, part, flips);
         let hurt: u64 = t.causes.values().sum();
@@ -223,18 +224,23 @@ fn singles(seed: u64, trials: u64, part: Part) -> Vec<Duration> {
         if t.bystanders > 0 {
             eprintln!("{} unhurt engines were too slow and were replaced too", t.bystanders);
         }
+        failures += t.wrong + t.lost;
         rebuilds.extend(t.rebuilds);
     }
-    rebuilds
+    (rebuilds, failures)
 }
 
-pub fn report(seed: u64, trials: u64) {
+/// Returns how many wrong replies and lost servers there were with three engines. Fewer
+/// are expected to fail.
+pub fn report(seed: u64, trials: u64) -> u64 {
     println!("One engine of three is hit once, then 20 requests follow.\n");
     println!("**Hit in its data**\n");
-    let mut rebuilds = singles(seed, trials, Part::Data);
+    let (mut rebuilds, mut failures) = singles(seed, trials, Part::Data);
     if Part::PROGRAM_CAN_BE_HIT {
         println!("\n**Hit in its machine code and constants**\n");
-        rebuilds.extend(singles(seed, trials, Part::Program));
+        let (more, failed) = singles(seed, trials, Part::Program);
+        rebuilds.extend(more);
+        failures += failed;
     } else {
         println!("\nThis system does not let machine code be changed; Linux does.");
     }
@@ -270,5 +276,9 @@ pub fn report(seed: u64, trials: u64) {
             high * 100.0
         );
         eprintln!("{name}: {:.0?}, replaced {:?}", start.elapsed(), t.causes);
+        if engines > 1 {
+            failures += t.wrong + t.lost;
+        }
     }
+    failures
 }
