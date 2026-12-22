@@ -1,0 +1,46 @@
+# Builds the container and attacks the server inside it, locked down as far as
+# docs/HOSTING.md recommends.
+name: container
+on:
+  push:
+    branches: [main]
+    paths: [Dockerfile, .dockerignore, .github/workflows/container.yml, "crates/**", Cargo.lock]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  attack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t range .
+      - name: Start it with as few rights as possible
+        run: |
+          docker run -d --name range -p 7070:7070 --read-only --tmpfs /tmp:size=16m \
+            --cap-drop ALL --security-opt no-new-privileges --memory 256m --pids-limit 700 range
+          for i in $(seq 50); do curl -sf localhost:7070/ > page.html && break; sleep .2; done
+          grep -q "Shoot this server" page.html
+      - name: Attack it for a minute
+        run: |
+          right=0; asked=0; wrecks=0
+          for i in $(seq 60); do
+            curl -s -X POST "localhost:7070/shoot?n=20" > /dev/null
+            victim=$([ $((i % 2)) = 0 ] && echo engine || echo supervisor)
+            curl -sf -X POST "localhost:7070/wreck/$victim" > /dev/null && wrecks=$((wrecks + 1))
+            asked=$((asked + 1))
+            curl -sf localhost:7070/protected/visits | grep -q "Visit number" && right=$((right + 1))
+            sleep 1
+          done
+          echo "$right of $asked answers were right after $wrecks wrecks" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$wrecks" -ge 20 && test "$right" = "$asked"
+      - name: Nothing piled up
+        if: always()
+        run: |
+          docker stats --no-stream range | tee -a "$GITHUB_STEP_SUMMARY"
+          docker top range -eo pid,ppid,stat,args
+          docker logs range
+          test "$(docker top range -eo pid,stat,args | awk '$2 ~ /^Z/' | wc -l)" -le 2
+          test "$(docker top range -eo pid,args | grep -c -- --sts-engine)" -le 8

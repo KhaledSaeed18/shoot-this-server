@@ -71,6 +71,12 @@ struct Now {
 impl Server {
     /// `program` must begin with [`run_if_asked`](crate::run_if_asked).
     pub fn start(program: &Path, memory: &str, port: TcpListener) -> io::Result<Self> {
+        // Engines outlive the supervisor that started them. In a container, where this
+        // may be the first process, they then become its children, and stay listed
+        // after they end unless it says that it does not care.
+        if std::process::id() == 1 {
+            sts_gun::forget_children();
+        }
         let folder = nest::create()?;
         let gun_line = {
             let _alone = nest::one_at_a_time();
