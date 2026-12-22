@@ -42,26 +42,27 @@ with check bits noticed the damage and stopped, in every run.
 ## What happens when you wreck an engine
 
 Wrecking flips 10,000 random bits in everything one engine process is using: its
-stacks, its heap, its libraries' data. Here one engine was wrecked every 50
-requests:
+stacks, its heap, its libraries and, on Linux, the machine code it is running.
+Here one engine was wrecked every 50 requests:
 
 | Server | Engines wrecked | Wrong replies | Server lost |
 |---|---|---|---|
-| One engine, no protection | 500 | 31 | 500 times |
-| One engine with self-repairing memory | 500 | 9 | 499 times |
+| One engine, no protection | 500 | 4 | 500 times |
+| One engine with self-repairing memory | 500 | 2 | 500 times |
 | **Three engines that check each other** | 10,000 | **0 in 500,000** | **never** |
 
-A new engine takes over in about 1.4 ms, continuing from the state the other two
-agree on.
+A new engine takes over in about 2 ms. Even two engines lost in the same request
+do no harm: the supervisor remembers an 8-byte fingerprint of the last agreed
+state, so a single survivor can prove that its state is the right one.
 
 ## What comes next
 
 1. **Done:** everything the program stores can be hit, and it repairs itself.
 2. **Done:** three engines that check each other and rebuild one that breaks.
-3. The interpreter's own machine code can be hit.
+3. **Done:** the engines' own machine code can be hit.
 4. Everything can be hit except the operating system and an outside restart timer.
 
-Steps 3 and 4 are research, and some hits will always win.
+Step 4 is research, and some hits will always win.
 
 ## What is here
 
@@ -85,8 +86,7 @@ cargo test --release
 ## What this does not claim
 
 The supervisor that compares the engines is trusted: it cannot be hit, and it is
-not protected. Neither is the engines' machine code. Losing two engines at the
-same moment loses the server.
+not protected. Losing all three engines at the same moment loses the server.
 [The full list of what is trusted](docs/PROTECTION.md).
 
 Neither self-repairing programs nor voting computers are a new idea. In
