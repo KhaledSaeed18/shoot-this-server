@@ -134,35 +134,35 @@ that was never hurt.
 
 | bits flipped | trials | engine still fine | outvoted | gave up | died | silent | wrong replies | server lost |
 |---|---|---|---|---|---|---|---|---|
-| 1 | 4000 | 99.4% | 0 | 0 | 21 | 3 | 0 of 80000 | 0 |
-| 10 | 4000 | 93.0% | 4 | 0 | 257 | 18 | 0 of 80000 | 0 |
-| 100 | 4000 | 48.1% | 68 | 5 | 1839 | 163 | 0 of 80000 | 0 |
-| 1000 | 4000 | 0.8% | 30 | 5 | 3715 | 217 | 0 of 80000 | 0 |
-| 10000 | 4000 | 0.6% | 10 | 0 | 3938 | 29 | 0 of 80000 | 0 |
+| 1 | 4000 | 99.5% | 1 | 0 | 20 | 1 | 0 of 80000 | 0 |
+| 10 | 4000 | 93.1% | 9 | 1 | 250 | 16 | 0 of 80000 | 0 |
+| 100 | 4000 | 48.1% | 70 | 10 | 1625 | 371 | 0 of 80000 | 0 |
+| 1000 | 4000 | 0.4% | 33 | 8 | 3676 | 265 | 0 of 80000 | 0 |
+| 10000 | 4000 | 0.5% | 15 | 0 | 3921 | 44 | 0 of 80000 | 0 |
 
 **Hit in its machine code and constants**
 
 | bits flipped | trials | engine still fine | outvoted | gave up | died | silent | wrong replies | server lost |
 |---|---|---|---|---|---|---|---|---|
-| 1 | 4000 | 99.4% | 1 | 4 | 18 | 1 | 0 of 80000 | 0 |
-| 10 | 4000 | 95.5% | 19 | 10 | 147 | 5 | 0 of 80000 | 0 |
-| 100 | 4000 | 62.3% | 112 | 96 | 1251 | 49 | 0 of 80000 | 0 |
-| 1000 | 4000 | 1.8% | 100 | 89 | 3605 | 132 | 0 of 80000 | 0 |
-| 10000 | 4000 | 1.3% | 13 | 13 | 3866 | 56 | 0 of 80000 | 0 |
+| 1 | 4000 | 99.7% | 0 | 0 | 10 | 2 | 0 of 80000 | 0 |
+| 10 | 4000 | 95.4% | 17 | 12 | 151 | 4 | 0 of 80000 | 0 |
+| 100 | 4000 | 61.8% | 113 | 112 | 1162 | 142 | 0 of 80000 | 0 |
+| 1000 | 4000 | 2.3% | 98 | 72 | 3469 | 270 | 0 of 80000 | 0 |
+| 10000 | 4000 | 1.8% | 11 | 19 | 3818 | 82 | 0 of 80000 | 0 |
 
 One flip in a process rarely matters: most of what a process uses is read once or
 never again. That is why the arena, where half of all flips are fatal, is the
 harder test per bit, and why a wreck uses 10,000.
 
-Rebuilding an engine took 1.1ms typically, and at most 10.9ms in 99 of 100 cases.
+Rebuilding an engine took 2.3ms typically, and at most 12.6ms in 99 of 100 cases.
 
 The next table copies the live range: 10,000 flips anywhere in one engine every
 50 requests, and damage left to hide until that engine's turn to be renewed.
 
 | server | wrecks | requests | wrong replies | server lost | lost per wreck, 95% |
 |---|---|---|---|---|---|
-| one engine, no protection | 1000 | 50000 | 35 | 996 | 98.98% to 99.84% |
-| one engine, repairs itself | 1000 | 50000 | 1 | 995 | 98.83% to 99.79% |
+| one engine, no protection | 1000 | 50000 | 5 | 996 | 98.98% to 99.84% |
+| one engine, repairs itself | 1000 | 50000 | 0 | 995 | 98.83% to 99.79% |
 | three engines | 20000 | 1000000 | 0 | 0 | 0.00% to 0.02% |
 
 The same experiment on Linux on Intel gave the same picture: another 20,000 wrecks
@@ -181,21 +181,21 @@ requests follow. Every trial gets a new server.
 
 | bits flipped | trials | supervisor still fine | wrong replies | server lost | typical wait | 99.9% | longest |
 |---|---|---|---|---|---|---|---|
-| 1 | 4000 | 99.3% | 0 of 80000 | 0 | 438.5µs | 2.7ms | 100.9ms |
-| 10 | 4000 | 94.6% | 0 of 80000 | 0 | 442.5µs | 30.0ms | 1.0s |
-| 100 | 4000 | 57.9% | 0 of 80000 | 0 | 480.2µs | 107.9ms | 1.1s |
-| 1000 | 4000 | 0.9% | 0 of 80000 | 0 | 443.0µs | 146.8ms | 1.3s |
-| 10000 | 4000 | 0.6% | 0 of 80000 | 0 | 439.1µs | 109.8ms | 1.1s |
+| 1 | 4000 | 99.3% | 0 of 80000 | 0 | 444.4µs | 2.9ms | 1.0s |
+| 10 | 4000 | 95.8% | 0 of 80000 | 0 | 439.2µs | 23.7ms | 1.0s |
+| 100 | 4000 | 57.0% | 0 of 80000 | 0 | 479.8µs | 113.7ms | 1.1s |
+| 1000 | 4000 | 1.4% | 0 of 80000 | 0 | 464.9µs | 135.3ms | 1.1s |
+| 10000 | 4000 | 0.6% | 0 of 80000 | 0 | 448.0µs | 107.9ms | 1.1s |
 
 **Hit in its machine code and constants**
 
 | bits flipped | trials | supervisor still fine | wrong replies | server lost | typical wait | 99.9% | longest |
 |---|---|---|---|---|---|---|---|
-| 1 | 4000 | 99.5% | 0 of 80000 | 0 | 423.9µs | 2.0ms | 1.1s |
-| 10 | 4000 | 96.3% | 0 of 80000 | 0 | 422.7µs | 4.5ms | 1.0s |
-| 100 | 4000 | 66.2% | 0 of 80000 | 0 | 422.9µs | 122.9ms | 1.1s |
-| 1000 | 4000 | 3.2% | 0 of 80000 | 0 | 416.8µs | 910.1ms | 1.1s |
-| 10000 | 4000 | 1.5% | 0 of 80000 | 0 | 444.7µs | 220.1ms | 1.1s |
+| 1 | 4000 | 99.5% | 0 of 80000 | 0 | 442.9µs | 2.0ms | 120.2ms |
+| 10 | 4000 | 95.9% | 0 of 80000 | 0 | 436.9µs | 12.2ms | 1.1s |
+| 100 | 4000 | 64.5% | 0 of 80000 | 0 | 421.5µs | 128.8ms | 3.0s |
+| 1000 | 4000 | 3.2% | 0 of 80000 | 0 | 440.1µs | 505.7ms | 1.1s |
+| 10000 | 4000 | 1.8% | 0 of 80000 | 0 | 467.8µs | 247.4ms | 1.1s |
 
 **Hit while it takes over**
 
@@ -205,10 +205,10 @@ ready. Fewer flips are used here, because one that dies at once does no harm.
 
 | bits flipped | trials | supervisors replaced | wrong replies | server lost | typical wait | 99.9% | longest |
 |---|---|---|---|---|---|---|---|
-| 30 | 5000 | 5107 | 0 of 30000 | 0 | 538.4µs | 1.0s | 1.1s |
-| 100 | 5000 | 4020 | 0 of 30000 | 0 | 486.6µs | 1.0s | 1.3s |
-| 300 | 5000 | 5756 | 0 of 30000 | 0 | 503.2µs | 1.1s | 3.3s |
-| 1000 | 5000 | 8817 | 0 of 30000 | 0 | 807.1µs | 1.0s | 1.1s |
+| 30 | 5000 | 4715 | 0 of 30000 | 0 | 541.9µs | 1.0s | 1.1s |
+| 100 | 5000 | 5387 | 0 of 30000 | 0 | 504.2µs | 1.0s | 1.3s |
+| 300 | 5000 | 5474 | 0 of 30000 | 0 | 456.7µs | 1.0s | 2.1s |
+| 1000 | 5000 | 8849 | 0 of 30000 | 0 | 821.3µs | 1.0s | 1.1s |
 
 **Everything at once**
 
@@ -217,7 +217,7 @@ requests:
 
 | wrecks | supervisors replaced | engines replaced | requests | wrong replies | server lost | typical wait | 99.9% | longest |
 |---|---|---|---|---|---|---|---|---|
-| 20000 | 5062 | 14868 | 1000000 | 0 | 0 | 456.6µs | 135.1ms | 1.1s |
+| 20000 | 5056 | 14888 | 1000000 | 0 | 0 | 458.7µs | 135.3ms | 1.1s |
 
 On Linux on Intel, another 20,000 wrecks and 1,000,000 requests also gave no wrong
 reply and no lost server.
@@ -242,17 +242,23 @@ of wrecks. Larger runs then found these, one by one:
 | Memory was lost on several servers at once | 7 in one run | The experiment made more connections than Linux remembers, everything stalled, and the watchdog blamed the engines | It gives up engines only for their own fault |
 | Memory was lost, with healthy engines, a third time | 17 in 720,000 aimed hits, and one wrong page | A damaged supervisor replaced good engines with useless ones: dead, impossible to find, or bound to end with it | Only the outside ends engines, and their notes tell it which ones to keep. That left 2 |
 | Three healthy engines, but nobody could talk to them | 2 in 720,000 | A new engine begins as a copy of its supervisor. One copy of a ruined supervisor hung, and kept all three busy | Until it runs as an engine, it ends together with the supervisor. That left 1 |
-| The engines were several questions behind | 1 in 720,000 | A supervisor started engines that nobody else could find. They answered well, and then they were gone | The outside accepts an answer only if it can find two engines that noted it. After that, none in 1,020,000 |
+| The engines were several questions behind | 1 in 720,000 | A supervisor started engines that nobody else could find. They answered well, and then they were gone | The outside accepts an answer only if it can find two engines that noted it. After that, none in 3,540,000 |
+| A server went silent, with three healthy engines | 3 in 2,100,000 | A damaged supervisor closed the port, which all supervisors share, and nobody opened it again | The outside opens it before every start. After that, none in 1,440,000 |
 
-### Still open
+### How sure is this?
 
-The last three rows come from a search aimed at the weakest spots: 100 flips in the
-supervisor's machine code, and 30 or 100 flips while it takes over. What it
-found is too rare to show up in the tables above.
+The last four rows come from a search aimed at the weakest spots: 100 flips in the
+supervisor's machine code, and 30 or 100 flips while it takes over. What it found is
+too rare to show up in the tables above.
 
-After all these changes the search ran again, with 1,020,000 trials. No server lost
-its memory, and no wrong page went out. But two servers gave no answer for ten
-seconds, and then the experiment gave up on them. Why is not known yet.
+After the last change the search ran again, with 1,440,000 trials, half on ARM and half
+on Intel. No server lost its memory, none went silent, and no wrong page went out. So if
+something is still wrong there, it happens less than once in 480,000 such hits, with 95%
+certainty.
+
+That is a limit, not a proof. After each repair in those four rows, the next search
+found another kind of failure, until this one. There may be more in places where nobody
+has aimed yet.
 
 ### A mistake in the experiment
 
@@ -283,12 +289,12 @@ request has to travel to the engines and back. On Linux on ARM:
 
 | mirrored memory, run by | requests/s | time per request |
 |---|---|---|
-| this process | 190953 | 5 µs |
-| one engine process | 26921 | 37 µs |
-| three that must agree | 13612 | 73 µs |
+| this process | 191143 | 5 µs |
+| one engine process | 26650 | 38 µs |
+| three that must agree | 13385 | 75 µs |
 
 Most of that is the trip to another process. Asking three engines instead of one can
-double it, as here, or cost almost nothing: on Linux on Intel it went from 41 µs to
+double it, as here, or cost almost nothing: in one run on Intel it went from 41 µs to
 42 µs. The engines work at the same time, so it depends on the machine.
 
 ## What these results do not show

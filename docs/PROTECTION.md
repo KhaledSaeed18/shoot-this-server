@@ -112,8 +112,8 @@ passes through it. So it may carry things, but its word counts for nothing:
   may believe that there are none. So it is told whether to begin a new server or to
   go on, and only the outside decides that, after looking for the engines itself.
 - **It cannot spoil anything for the next one.** All supervisors share the socket of
-  the port, and settings stay on a socket, so the outside cleans it before every
-  start.
+  the port. Settings stay on a socket, and one process can close it for all. So before
+  every start the outside cleans it, and opens it again if necessary.
 - **It cannot leave a ruined copy behind.** A new engine begins as a copy of the
   supervisor that starts it. If the copy hangs, it holds everything the supervisor
   held. So it ends together with that one, until it runs as an engine of its own.
@@ -123,9 +123,8 @@ does that when no engine is left, or when several supervisors in a row report th
 they can do nothing with the engines. If they fail in another way, for example
 because the whole computer stalls, it leaves the engines alone for a minute.
 
-One gap is known. In 1,020,000 hits aimed at the weakest spots, nothing was forgotten
-and no wrong page went out, but two servers
-[gave no answer for ten seconds](RESULTS.md#still-open).
+No gap is known now. In 1,440,000 hits aimed at the weakest spots, no server was lost
+and no wrong page went out. [That is a limit, not a proof](RESULTS.md#how-sure-is-this).
 
 None of these rules was obvious from the start.
 [How each was found](RESULTS.md#what-went-wrong-on-the-way).
@@ -163,8 +162,8 @@ Three more limits:
 
 So the honest claim today is: **any one of the four processes running this server,
 its machine code included, can be destroyed at any moment, and every bit of its
-arena can be hit; it repairs both, except for the rare gap described above. Only a
-small watchdog and the operating system are trusted.**
+arena can be hit; it repairs both. Only a small watchdog and the operating system are
+trusted.**
 
 ## The live range
 
