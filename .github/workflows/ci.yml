@@ -14,7 +14,9 @@ jobs:
   check:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # GitHub often has no free Mac with an ARM processor, and then the job fails
+        # without ever starting. So the Mac is an Intel one, and ARM is checked on Linux.
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-26-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
